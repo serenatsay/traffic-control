@@ -242,7 +242,7 @@ def instructions(data: dict) -> str:
     planes = {p["name"]: p for p in data["planes"]}
     for position, name in enumerate(data["queue"]):
         plane = planes[name]
-        later = " Finish the steps above and refresh the dashboard before starting this one." if position else ""
+        later = " Finish the steps above and check the map again before starting this one." if position else ""
         text = f"<b>{escape(name)}</b>.{later}"
         if plane["behind"] or position:
             text += say(f"Merge the latest {target} into this branch, resolve any conflicts and run the tests.")
@@ -274,8 +274,8 @@ COMMANDS = [
     ('preview "Name"', "Try the task in your browser (--stop to end)"),
     ('merge "Name"', "Check whether a task can be added to main"),
     ('merge "Name" --apply', "Add to main on your Mac (not sent to GitHub)"),
-    ("dashboard", "Refresh this picture"),
-    ("dashboard --watch", "Keep it updating until stopped"),
+    ("map", "Open this picture, updating live"),
+    ("map stop", "Stop the live updates"),
 ]
 
 
@@ -299,11 +299,26 @@ def live_script(seconds: int | None) -> str:
     const saved = JSON.parse(sessionStorage.getItem(key));
     if (saved) {{ sections.forEach((s, i) => s.open = saved.open[i] ?? s.open); scrollTo(0, saved.y); }}
   }} catch (e) {{}}
-  if (Date.now() - {built} > {seconds * 3000}) note.textContent = 'Not updating: watch mode seems to have stopped.';
-  setTimeout(() => {{
+  if (Date.now() - {built} > {seconds * 3000}) note.textContent = 'Not updating: live updates have stopped. Run map again.';
+  // Reloading would wipe a highlight or close the copy menu, so wait while either is in use.
+  const status = note.textContent;
+  let dragging = false, holdUntil = 0;
+  const highlighted = () => !getSelection().isCollapsed;
+  const busy = () => dragging || highlighted() || Date.now() < holdUntil;
+  addEventListener('mousedown', e => {{ dragging = e.button === 0; holdUntil = 0; }});
+  addEventListener('mouseup', () => {{ dragging = false; }});
+  addEventListener('blur', () => {{ dragging = false; }});
+  addEventListener('contextmenu', () => {{ dragging = false; holdUntil = Date.now() + 10000; }});
+  addEventListener('copy', () => {{ holdUntil = Date.now() + 3000; }});
+  document.addEventListener('selectionchange', () => {{
+    note.textContent = highlighted() ? 'Updates paused while text is highlighted. Click elsewhere to resume.' : status;
+  }});
+  const reload = () => {{
+    if (busy()) return setTimeout(reload, 1000);
     try {{ sessionStorage.setItem(key, JSON.stringify({{ y: scrollY, open: sections.map(s => s.open) }})); }} catch (e) {{}}
     location.reload();
-  }}, {seconds * 1000});
+  }};
+  setTimeout(reload, {seconds * 1000});
 }})();
 </script>"""
 
@@ -333,7 +348,7 @@ main{{max-width:1000px;margin:auto;padding:24px}}
 summary{{cursor:pointer;font-weight:700}} td{{padding:4px 14px 4px 0;vertical-align:top}} pre{{overflow:auto;background:#eef2f7;padding:8px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}} li{{margin-bottom:12px}} code{{font-size:12px;overflow-wrap:anywhere}}
 </style><main>
 <h1>{escape(data['project'])}</h1>
-<p>Snapshot taken {datetime.now():%b %d, %H:%M}. <span id="live">{f"Watching: updates about every {data['refresh']} seconds." if data.get("refresh") else "Run the dashboard again to refresh."}</span></p>
+<p>Snapshot taken {datetime.now():%b %d, %H:%M}. <span id="live">{f"Live: updates about every {data['refresh']} seconds." if data.get("refresh") else "Run map again to refresh."}</span></p>
 <div class="next">DO THIS NEXT: {escape(next_step(data))}</div>
 <p><b>Key:</b> \u2460 numbers = suggested order for adding to main (\u2013 = nothing to add yet) &nbsp; \u2705 ready to test &nbsp; \U0001f504 needs newer changes from main &nbsp; \u26a0\ufe0f edits the same files as another task &nbsp; \u270f\ufe0f not committed yet &nbsp; \U0001f4a4 no new work &nbsp; \U0001f9f9 safe to delete</p>
 <p>A <b>commit</b> is a saved checkpoint. <b>new</b> = checkpoints only this task has. <b>missing from main</b> = checkpoints on main this task doesn't have yet.</p>

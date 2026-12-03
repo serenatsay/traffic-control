@@ -106,7 +106,7 @@ class TrafficControlTests(GitFixture):
         for name in ("One <b>", "Two"):
             task = self.cli(self.repo, "start", name)
             self.commit(Path(task["folder"]), "feature.txt", f"{name}\n", name)
-        result = self.cli(self.repo, "dashboard")
+        result = self.cli(self.repo, "map", "--once")
         html = Path(result["path"]).read_text(encoding="utf-8")
         self.assertIn("Edits feature.txt", html)
         self.assertIn("feature.txt", html)
@@ -119,7 +119,7 @@ class TrafficControlTests(GitFixture):
         self.push_from_elsewhere()
         task = self.cli(self.repo, "start", "Grammar quiz")
         self.commit(Path(task["folder"]), "quiz.txt", "quiz\n", "Quiz")
-        html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
+        html = Path(self.cli(self.repo, "map", "--once")["path"]).read_text(encoding="utf-8")
         self.assertIn("1 new \u00b7 missing 0 from main", html)
         self.assertIn("compared with GitHub", html)
         self.assertIn("pull --ff-only", html)
@@ -132,17 +132,17 @@ class TrafficControlTests(GitFixture):
         done = Path(self.cli(self.repo, "start", "Done task")["folder"])
         self.cli(self.repo, "start", "Fresh task")
         self.commit(done, "done.txt", "done\n", "Add the done screen")
-        html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
+        html = Path(self.cli(self.repo, "map", "--once")["path"]).read_text(encoding="utf-8")
         self.assertIn("Add the done screen", html)
         self.assertNotIn("Safe to delete: this", html)
         self.cli(self.repo, "merge", "Done task", "--apply")
         self.git(self.repo, "push", "origin", "main")
-        html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
+        html = Path(self.cli(self.repo, "map", "--once")["path"]).read_text(encoding="utf-8")
         self.assertEqual(html.count("Safe to delete: this"), 1)
 
     def test_dashboard_watch_rewrites_a_self_reloading_page_until_interrupted(self) -> None:
         process = subprocess.Popen(
-            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "dashboard", "--watch", "--interval", "10"],
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "map", "--watch", "--interval", "10"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         page = self.repo / ".git" / "traffic-control-dashboard.html"
@@ -154,8 +154,19 @@ class TrafficControlTests(GitFixture):
         out, err = process.communicate(timeout=10)
         self.assertEqual(process.returncode, 0, err)
         self.assertIn("location.reload", page.read_text(encoding="utf-8"))
-        self.cli(self.repo, "dashboard")
+        self.cli(self.repo, "map", "--once")
         self.assertNotIn("location.reload", page.read_text(encoding="utf-8"))
+
+    def test_map_runs_one_background_updater_and_stops_it(self) -> None:
+        state = self.repo / ".git" / "traffic-control-map.json"
+        self.addCleanup(lambda: self.cli(self.repo, "map", "--stop"))
+        self.assertTrue(self.cli(self.repo, "map", "--no-open")["live"])
+        first = json.loads(state.read_text(encoding="utf-8"))["pid"]
+        self.cli(self.repo, "map", "--no-open")
+        self.assertNotEqual(json.loads(state.read_text(encoding="utf-8"))["pid"], first)
+        self.assertTrue(self.cli(self.repo, "map", "--stop")["was_running"])
+        self.assertFalse(state.exists())
+        self.assertFalse(self.cli(self.repo, "map", "--stop")["was_running"])
 
     def test_start_reuses_feature_across_conversations(self) -> None:
         first = self.cli(self.repo, "start", "Grammar quiz", "--agent", "codex")

@@ -24,9 +24,9 @@ When the user is moving a feature to another conversation, summarize completed w
 
 When the user asks to test a task in the browser, run `preview "<task name or ID>"` with the bundled helper and give them its local URL. The helper runs in the recorded worktree even if this conversation is in another folder. It installs npm dependencies in that worktree if missing, starts its Vite dev server on a free localhost port, and reuses an already running preview. Ask for a specific task ID if multiple attempts share a name. Use `preview "<task>" --status` to check it and `preview "<task>" --stop` when the user is done. Do not start a server automatically for every new task; several open servers consume resources. If startup fails, read the log path in the helper's error and explain the cause in plain language. If the helper reports an unsupported project, explain that this version only manages npm/Vite previews and help the user use the project's existing dev command or the app's preview feature. Do not claim a URL is ready until the helper confirms it.
 
-## Dashboard
+## Map
 
-When the user asks to see their tasks, branches, overlaps or git tree, run `dashboard --open` with the bundled helper and give them the saved file path. It is a read-only snapshot of one project and does not fetch. For automatic updates, `dashboard --watch --open` fetches origin and rebuilds every 60 seconds until stopped (`--interval` changes this). It runs until interrupted, so give the user the full command to run in their own terminal rather than running it in the conversation. It cannot see chat conversations.
+When the user says `map` (as in `/traffic-control map`, under whatever name the skill is installed), or asks to see their tasks, branches, overlaps or git tree, run `map` with the bundled helper and give them the saved file path. It opens the page and starts a background updater that fetches origin and rebuilds every 10 seconds for up to 8 hours, without changing working files. Running `map` again restarts it. For `map stop`, run `map --stop`. If your sandbox blocks the background process, the browser or the network, say so; do not claim the page is live. It cannot see chat conversations.
 
 ## Merge
 
