@@ -120,12 +120,13 @@ class TrafficControlTests(GitFixture):
         task = self.cli(self.repo, "start", "Grammar quiz")
         self.commit(Path(task["folder"]), "quiz.txt", "quiz\n", "Quiz")
         html = Path(self.cli(self.repo, "map", "--once")["path"]).read_text(encoding="utf-8")
-        self.assertIn("1 new \u00b7 missing 0 from main", html)
+        self.assertIn(">1 new</span>", html)
+        self.assertNotIn("missing 0", html)
         self.assertIn("compared with GitHub", html)
         self.assertIn("pull --ff-only", html)
         self.assertIn("Run the tests and tell me", html)
         self.assertIn("<summary>Commands</summary>", html)
-        self.assertIn("What to do, in order", html)
+        self.assertIn("<summary>All 2 steps, in order</summary>", html)
 
     def test_dashboard_summarises_and_only_offers_cleanup_for_pushed_work(self) -> None:
         self.add_origin()

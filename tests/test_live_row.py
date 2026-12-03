@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 import sys
 import unittest
@@ -15,8 +14,6 @@ sys.path.insert(0, str(SCRIPTS))
 
 import dashboard  # noqa: E402
 
-# diagram(project()) from before the live row existed.
-BEFORE = "979d5bafb39b22a5335ba3dc2678493c7718eeb02fef7f3e984a92d5d86a0391"
 SHA, PENDING = "213a576" + "a" * 33, "abc1234" + "b" * 33
 GREEN, AMBER, BLUE, GREY = "#2a9d6f", "#e09a00", "#5b7cfa", "#8a8f98"
 
@@ -26,7 +23,7 @@ def project(**extra) -> dict:
         "name": "Task", "branch": "t", "folder": "/t", "ahead": 1, "behind": 2, "missing": False,
         "unsaved": 0, "files": ["a"], "overlaps": {}, "summary": "Work", "safe": False,
     }
-    return {"target": "main", "queue": ["Task"], "planes": [plane], "remote": (1, 0), "base": "origin/main", **extra}
+    return {"target": "main", "queue": ["Task"], "planes": [plane], "remote": (1, 0), "base": "origin/main", "root": "/r", **extra}
 
 
 def live(**extra) -> dict:
@@ -40,7 +37,7 @@ def live(**extra) -> dict:
 def draw(target: str = "main", **extra) -> tuple[str, list[str]]:
     """The row's SVG and its text lines (after the "Live site" label)."""
     whole = dashboard.diagram(project(live=live(**extra), target=target))
-    row = whole[whole.index(">") + 1:whole.index('<text x="20" y="45"')]
+    row = whole[whole.index('<g id="site"'):whole.index('<text x="20" y="45"')]
     return row, [unescape(t) for t in re.findall(r"<text[^>]*>([^<]*)</text>", row)][1:]
 
 
@@ -51,14 +48,27 @@ class LiveRowTest(unittest.TestCase):
         self.assertEqual(set(re.findall(r'stroke="([^"]+)"', row)), {colour})
         return row
 
-    def test_without_live_output_is_identical(self) -> None:
+    def test_without_live_there_is_no_row_and_no_space_for_it(self) -> None:
         for data in (project(), project(live=None)):
-            self.assertEqual(hashlib.sha256(dashboard.diagram(data).encode()).hexdigest(), BEFORE)
+            html = dashboard.diagram(data)
+            self.assertRegex(html, r'<svg viewBox="0 0 960 \d+"')
+            for gone in ("Live site", 'id="site"', "-30H330", 'y="-'):
+                self.assertNotIn(gone, html)
+        self.assertEqual(dashboard.diagram(project()), dashboard.diagram(project(live=None)))
 
     def test_nothing_else_moves(self) -> None:
+        """Only the row, the taller drawing, and the words' shares of that height differ."""
         old, new = dashboard.diagram(project()), dashboard.diagram(project(live=live()))
         row, _ = draw()
-        self.assertEqual(new.replace(row, "").replace('"0 -70 960 410"', '"0 0 960 340"'), old)
+        shares = re.compile(r"top:([\d.]+)%")
+        view = re.compile(r'viewBox="0 (-?\d+) 960 (\d+)"')
+        (top, tall), (_, height) = [tuple(map(int, view.search(t).groups())) for t in (new, old)]
+        self.assertEqual((top, tall), (-70, height + 70))
+        self.assertEqual(shares.sub("", view.sub("", new.replace(row, ""))), shares.sub("", view.sub("", old)))
+        before, after = shares.findall(old), shares.findall(new)
+        self.assertGreaterEqual(len(before), 3)
+        for a, b in zip(before, after, strict=True):
+            self.assertAlmostEqual(float(a) / 100 * height, float(b) / 100 * tall - 70, delta=0.02)
 
     def test_same_commit_matches_mockup(self) -> None:
         row = self.check(GREEN, [

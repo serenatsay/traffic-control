@@ -27,14 +27,14 @@ class TrafficError(Exception):
     pass
 
 
-def git(path: Path, *args: str, check: bool = True, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+def git(path: Path, *args: str, check: bool = True, timeout: int = 60, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
             ["git", "-C", str(path), *args],
             capture_output=True,
             text=True,
             timeout=timeout,
-            env={**os.environ, "LC_ALL": "C"},
+            env={**os.environ, "LC_ALL": "C", **(env or {})},
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -782,21 +782,36 @@ class LiveSite:
         return self.answer
 
 
-def write_dashboard(root: Path, common: Path, refresh: int | None = None, live: dict[str, Any] | None = None) -> Path:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+def remote_heads(root: Path) -> dict[str, str] | None:
+    """Branch names and commits on GitHub right now. None if GitHub did not answer."""
+    try:
+        if not git_ok(root, "remote", "get-url", "origin"):
+            return None
+        result = git(root, "ls-remote", "--heads", "origin", check=False, timeout=10, env={"GIT_TERMINAL_PROMPT": "0"})
+    except (TrafficError, UnicodeError):
+        return None
+    if result.returncode:
+        return None
+    found = (re.fullmatch(r"([0-9a-f]{40,64})\trefs/heads/(.+)", line) for line in result.stdout.split("\n"))
+    return {match[2]: match[1] for match in found if match}
+
+
+def write_dashboard(
+    root: Path, common: Path, refresh: int | None = None, live: dict[str, Any] | None = None, heads: dict[str, str] | None = None,
+) -> Path:
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
     import dashboard
 
     with locked_registry(common) as data:
         tasks = dict(data["tasks"])
     _, target = choose_base(root, None)
     output = common / "traffic-control-dashboard.html"
-    snapshot = dashboard.collect(root, tasks, worktrees(root), target)
+    snapshot = dashboard.collect(root, tasks, worktrees(root), target, heads)
     snapshot["refresh"] = refresh
     snapshot["live"] = live
-    # Replace in one step so a reloading browser never reads half a page.
-    temp = output.with_suffix(".tmp")
-    temp.write_text(dashboard.page(snapshot), encoding="utf-8")
-    os.replace(temp, output)
+    dashboard.save(output, snapshot)
     return output
 
 
@@ -811,13 +826,19 @@ def watch_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[
         raise TrafficError("Use an interval of at least 10 seconds.")
     started = False
     live = LiveSite(root)
+    heads, heads_seen = None, 0.0
     deadline = time.monotonic() + MAP_HOURS * 3600
     try:
         while time.monotonic() < deadline:
             try:
                 if git_ok(root, "remote", "get-url", "origin") and git(root, "fetch", "--quiet", "origin", check=False).returncode:
                     print("Could not reach origin; showing the last fetched state.", file=sys.stderr, flush=True)
-                write_dashboard(root, common, args.interval, live.latest())
+                newest = remote_heads(root)
+                if newest is not None:
+                    heads, heads_seen = newest, time.monotonic()
+                elif time.monotonic() - heads_seen > LIVE_STALE_SECONDS:
+                    heads = None
+                write_dashboard(root, common, args.interval, live.latest(), heads)
                 started = True
             except (TrafficError, OSError, subprocess.TimeoutExpired) as exc:
                 if not started:
@@ -849,7 +870,7 @@ def show_map(args: argparse.Namespace, root: Path, common: Path) -> dict[str, An
     state = common / "traffic-control-map.json"
     path = common / "traffic-control-dashboard.html"
     if args.once:
-        return {"action": "map", "path": str(write_dashboard(root, common, live=check_live_site(root)))}
+        return {"action": "map", "path": str(write_dashboard(root, common, live=check_live_site(root), heads=remote_heads(root)))}
     # Always replace an older updater, so there is only one and it runs the installed code.
     with preview_lock(common):
         stopped = stop_map(state)
