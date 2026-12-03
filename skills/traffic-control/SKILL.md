@@ -26,7 +26,7 @@ When the user asks to test a task in the browser, run `preview "<task name or ID
 
 ## Map
 
-When the user says `map` (as in `/traffic-control map`, under whatever name the skill is installed), or asks to see their tasks, branches, overlaps or git tree, run `map` with the bundled helper and give them the saved file path. It opens the page and starts a background updater that fetches origin and rebuilds every 10 seconds for up to 8 hours, without changing working files. Running `map` again restarts it. For `map stop`, run `map --stop`. If your sandbox blocks the background process, the browser or the network, say so; do not claim the page is live. It cannot see chat conversations.
+When the user says `map` (as in `/traffic-control map`, under whatever name the skill is installed), or asks to see their tasks, branches, overlaps or git tree, run `map` with the bundled helper and give them the saved file path. It opens the page and starts a background updater that fetches origin and rebuilds every 10 seconds for up to 8 hours, without changing working files. Running `map` again restarts it. For `map stop`, run `map --stop`. If your sandbox blocks the background process, the browser or the network, say so; do not claim the page is live. If the project deploys to Cloudflare Pages through a GitHub Actions workflow, the map also has a Live site row. About once a minute it reads GitHub (using the user's `gh` login) and the public site, and names a live commit only when the site's files match that deploy's build. "Not verified" means exactly that: never guess the live commit. It cannot see chat conversations.
 
 ## Merge
 

@@ -159,13 +159,100 @@ def dot(x: int, y: int, colour: str) -> str:
     return f'<circle cx="{x}" cy="{y}" r="8" fill="#fff" stroke="{colour}" stroke-width="5"/>'
 
 
+def clean(text: str | None) -> str:
+    """One line, with no hidden or direction-changing characters."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text or "").split())
+
+
+def width(text: str, size: int) -> float:
+    """A cautious guess at how wide SVG text is, because Python cannot measure it."""
+    def em(c: str) -> float:
+        if c in "\u2026\u201c\u201d":
+            return 0.9 if c == "\u2026" else 0.5
+        if not c.isascii():
+            return 1.4
+        return 1.0 if c in "mwMW@%" else 0.75 if c.isupper() else 0.35 if c in "fijlrt.,:;'!| " else 0.64
+    return size * sum(map(em, text))
+
+
+def fit(text: str, size: int, room: float = 600) -> str:
+    if width(text, size) <= room:
+        return text
+    while text and width(text + "\u2026", size) > room:
+        text = text[:-1]
+    return text.rstrip() + "\u2026"
+
+
+def compare_live(live: dict, target: str) -> tuple[str, list[str]]:
+    """Colour and sentences for how the live commit compares with GitHub's target."""
+    behind, ahead = live["behind"], live["ahead"]
+    if behind is None or ahead is None:
+        return "#e09a00", [f"Could not compare it with {target}."]
+    parts = []
+    if behind:
+        parts.append(f"{behind} commit{'s' if behind != 1 else ''} on {target} {'are' if behind != 1 else 'is'} not live yet.")
+    if ahead:
+        parts.append(f"{ahead} live commit{'s' if ahead != 1 else ''} {'are' if ahead != 1 else 'is'} not in {target}.")
+    if parts:
+        return "#e09a00", parts
+    return "#2a9d6f", [f"Same commit as {target} on GitHub."]
+
+
+def live_text(live: dict, target: str) -> tuple[str, str, list[str]]:
+    """Colour, headline and small-print sentences (plain text, not escaped yet)."""
+    checked = live["checked"]
+    when = f"{checked:%b} {checked.day}, {checked:%H:%M}"
+    sha = (live["sha"] or "")[:7]
+    if live["state"] == "deploying":
+        pending = (live["pending"] or "")[:7]
+        if live["pending_waiting"]:
+            headline = f"Deploy of {pending} is waiting to start" if pending else "A deploy is waiting to start"
+        else:
+            headline = f"Deploying {pending} now" if pending else "Deploying now"
+        now = f"Verified live right now: {sha}." if sha else "The live commit is not verified."
+        return "#5b7cfa", headline, [now, f"Checked {when}."]
+    if live["state"] != "live" or not sha:
+        reason = clean(live["reason"]) or "the live commit is unknown"
+        rolled = ["It may have been rolled back or changed in Cloudflare."] if "does not match" in reason else []
+        return "#8a8f98", f"Not verified: {reason}", [*rolled, "No commit shown.", f"Checked {when}."]
+    colour, parts = compare_live(live, target)
+    if live["failed"]:
+        colour, parts = "#e09a00", [*parts, "The newest deploy failed."]
+    host = clean(live["url"])
+    headline, subject = f"Live: {sha}", clean(live["subject"])
+    if subject:
+        headline += f" \u201c{fit(subject, 14, 600 - width(headline + ' \u201c\u201d', 14))}\u201d"
+    return colour, headline, [f"Verified {when}.", *parts, *([host] if host else [])]
+
+
+def live_row(live: dict, target: str) -> str:
+    """The row above the map: what the live site is running."""
+    colour, headline, parts = live_text(live, clean(target if len(target) <= 14 else target[:13] + "\u2026"))
+    rows = [""]
+    for part in parts:
+        joined = f"{rows[-1]} {part}".strip()
+        rows = [*rows[:-1], joined] if not rows[-1] or width(joined, 13) <= 600 else [*rows, part]
+    dash = ' stroke-dasharray="4 10"' if colour == "#8a8f98" else ""
+    return (
+        '<text x="20" y="-25" font-weight="700">Live site</text>'
+        f'<path d="M190 -30H330" stroke="{colour}" stroke-width="6" stroke-linecap="round"{dash}/>'
+        + dot(200, -30, colour) + dot(320, -30, colour)
+        + f'<text x="340" y="-34" font-size="14" font-weight="700">{escape(fit(headline, 14))}</text>'
+        + "".join(f'<text x="340" y="{18 * i - 14}" font-size="13" style="fill:#5d7287">{escape(fit(row, 13))}</text>' for i, row in enumerate(rows))
+    )
+
+
 def diagram(data: dict) -> str:
     target = data["target"]
     order = {name: number for number, name in enumerate(data["queue"], 1)}
     planes = sorted(data["planes"], key=lambda p: order.get(p["name"], len(order) + 1))
     height = 190 + 150 * len(planes)
     navy, grey = "#17324d", "#9aa9b8"
-    out = [f'<svg viewBox="0 0 960 {height}" role="img" aria-label="Branch map">']
+    live = data.get("live")
+    view = f"0 -70 960 {height + 70}" if live else f"0 0 960 {height}"
+    out = [f'<svg viewBox="{view}" role="img" aria-label="Branch map">']
+    if live:
+        out.append(live_row(live, target))
 
     def text(x: int, y: int, value: str, extra: str = "") -> None:
         out.append(f'<text x="{x}" y="{y}" {extra}>{value}</text>')
