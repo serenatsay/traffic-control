@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from contextlib import contextmanager
@@ -743,7 +744,45 @@ def preview(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any
         raise TrafficError(f"The preview server did not become ready. Its log is at {log_path}.")
 
 
-def show_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+def check_live_site(root: Path) -> dict[str, Any] | None:
+    """Ask GitHub and the public site what is live. Read-only; None if there is no such deploy."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import live_site
+
+    _, target = choose_base(root, None)
+    return live_site.check(root, target)
+
+
+class LiveSite:
+    """Checks the live site in the background, so a slow network never holds up the map."""
+
+    def __init__(self, root: Path) -> None:
+        self.root, self.answer, self.answered, self.started = root, None, 0.0, float("-inf")
+        self.thread: threading.Thread | None = None
+
+    def _check(self, started: float) -> None:
+        try:
+            answer = check_live_site(self.root)
+        except Exception as exc:  # A failed check must not leave an old answer on the map.
+            print(f"Live site check failed: {exc}", file=sys.stderr, flush=True)
+            answer = None
+        if started == self.started:  # Otherwise a newer check has replaced this stuck one.
+            self.answer, self.answered = answer, started
+
+    def latest(self) -> dict[str, Any] | None:
+        """The newest answer, without waiting. An answer that is too old no longer counts as verified."""
+        now = time.monotonic()
+        busy = self.thread is not None and self.thread.is_alive()
+        if now - self.started >= (LIVE_STALE_SECONDS if busy else LIVE_CHECK_SECONDS):
+            self.started = now
+            self.thread = threading.Thread(target=self._check, args=(now,), daemon=True)
+            self.thread.start()
+        if self.answer and now - self.answered > LIVE_STALE_SECONDS:
+            return {**self.answer, "state": "unverified", "sha": None, "reason": "the last check is too old"}
+        return self.answer
+
+
+def write_dashboard(root: Path, common: Path, refresh: int | None = None, live: dict[str, Any] | None = None) -> Path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import dashboard
 
@@ -751,17 +790,93 @@ def show_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[s
         tasks = dict(data["tasks"])
     _, target = choose_base(root, None)
     output = common / "traffic-control-dashboard.html"
-    output.write_text(dashboard.page(dashboard.collect(root, tasks, worktrees(root), target)), encoding="utf-8")
-    if args.open:
+    snapshot = dashboard.collect(root, tasks, worktrees(root), target)
+    snapshot["refresh"] = refresh
+    snapshot["live"] = live
+    # Replace in one step so a reloading browser never reads half a page.
+    temp = output.with_suffix(".tmp")
+    temp.write_text(dashboard.page(snapshot), encoding="utf-8")
+    os.replace(temp, output)
+    return output
+
+
+MAP_HOURS = 8
+LIVE_CHECK_SECONDS = 60
+LIVE_STALE_SECONDS = 180
+
+
+def watch_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    """Rebuild the page until Ctrl+C. Fetching updates origin refs, never working files."""
+    if args.interval < 10:
+        raise TrafficError("Use an interval of at least 10 seconds.")
+    started = False
+    live = LiveSite(root)
+    deadline = time.monotonic() + MAP_HOURS * 3600
+    try:
+        while time.monotonic() < deadline:
+            try:
+                if git_ok(root, "remote", "get-url", "origin") and git(root, "fetch", "--quiet", "origin", check=False).returncode:
+                    print("Could not reach origin; showing the last fetched state.", file=sys.stderr, flush=True)
+                write_dashboard(root, common, args.interval, live.latest())
+                started = True
+            except (TrafficError, OSError, subprocess.TimeoutExpired) as exc:
+                if not started:
+                    raise
+                print(f"Update failed, will try again: {exc}", file=sys.stderr, flush=True)
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        pass
+    return {"action": "map", "path": str(common / "traffic-control-dashboard.html")}
+
+
+def stop_map(state: Path) -> bool:
+    """Stop the background updater, only if the saved PID is still the process we started."""
+    try:
+        saved = json.loads(state.read_text(encoding="utf-8"))
+        pid = saved_pid(saved)
+        running = pid > 0 and process_identity(pid) == saved.get("identity")
+    except (OSError, ValueError, AttributeError):
+        return False
+    if running:
+        os.killpg(pid, signal.SIGTERM)
+    state.unlink()
+    return running
+
+
+def show_map(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    if args.watch:
+        return watch_dashboard(args, root, common)
+    state = common / "traffic-control-map.json"
+    path = common / "traffic-control-dashboard.html"
+    if args.once:
+        return {"action": "map", "path": str(write_dashboard(root, common, live=check_live_site(root)))}
+    # Always replace an older updater, so there is only one and it runs the installed code.
+    with preview_lock(common):
+        stopped = stop_map(state)
+        if args.stop:
+            return {"action": "map_stopped", "path": str(path), "was_running": stopped}
+        write_dashboard(root, common, args.interval)
+        command = [sys.executable, str(Path(__file__).resolve()), "--repo", str(root), "map", "--watch", "--interval", str(args.interval)]
+        with (common / "traffic-control-map.log").open("wb") as log:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        identity = process_identity(process.pid)
+        if identity is None or process.poll() is not None:
+            terminate_spawned(process)
+            raise TrafficError("Live updates could not start. See traffic-control-map.log in the Git folder.")
+        state.write_text(json.dumps({"pid": process.pid, "identity": identity}), encoding="utf-8")
+    if not args.no_open:
         import webbrowser
 
-        webbrowser.open(output.as_uri())
-    return {"action": "dashboard", "path": str(output)}
+        webbrowser.open(path.as_uri())
+    return {"action": "map", "path": str(path), "live": True}
 
 
 def render(result: dict[str, Any]) -> str:
-    if result["action"] == "dashboard":
-        return f"Dashboard saved: {result['path']}"
+    if result["action"] == "map_stopped":
+        return "Live updates stopped." if result["was_running"] else "Live updates were not running."
+    if result["action"] == "map":
+        live = f"\nLive: updates every few seconds for up to {MAP_HOURS} hours. Stop with: map --stop" if result.get("live") else ""
+        return f"Map: {result['path']}{live}"
     if result["action"] == "status":
         if not result["tasks"]:
             return "Traffic Control has no recorded tasks in this project."
@@ -827,8 +942,12 @@ def parse_args() -> argparse.Namespace:
     preview_mode = preview_parser.add_mutually_exclusive_group()
     preview_mode.add_argument("--status", action="store_true", help="Check whether the preview is running")
     preview_mode.add_argument("--stop", action="store_true", help="Stop this task's preview")
-    dashboard_parser = sub.add_parser("dashboard", help="Make a one-page picture of this project's worktrees")
-    dashboard_parser.add_argument("--open", action="store_true", help="Open it in your browser")
+    map_parser = sub.add_parser("map", help="Open a live picture of this project's tasks")
+    map_parser.add_argument("--stop", action="store_true", help="Stop live updates")
+    map_parser.add_argument("--no-open", action="store_true", help=argparse.SUPPRESS)
+    map_parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
+    map_parser.add_argument("--watch", action="store_true", help=argparse.SUPPRESS)
+    map_parser.add_argument("--interval", type=int, default=10, help=argparse.SUPPRESS)
     return parser.parse_args()
 
 
@@ -837,7 +956,7 @@ def main() -> int:
     try:
         root = repo_root(args.repo.resolve())
         common = common_git_dir(root)
-        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "merge": merge, "preview": preview, "dashboard": show_dashboard}
+        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "merge": merge, "preview": preview, "map": show_map}
         result = handlers[args.command](args, root, common)
     except TrafficError as exc:
         if args.json:
