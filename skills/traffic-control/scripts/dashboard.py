@@ -202,8 +202,12 @@ def diagram(data: dict) -> str:
         out.append(f'<rect x="605" y="{y - box // 2}" width="345" height="{box}" rx="20" fill="{colour}" fill-opacity=".13"/>')
         text(620, y + 5 - 9 * (rows - 1), icon, 'font-size="14"')
         out.append(wrap(645, y + 5 - 9 * (rows - 1), sentence, 38, 'font-size="14"'))
-        about = textwrap.wrap(plane["summary"], 72, max_lines=2, placeholder="\u2026")
-        out.append(wrap(400, y + 50, " ".join(about), 72, 'font-size="13" style="fill:#42586e"'))
+        # Stay inside the name column: same width as the branch title, below the counts.
+        about = textwrap.wrap(plane["summary"], 28, max_lines=4, placeholder="\u2026")
+        spans = "".join(
+            f'<tspan x="400" y="{top + 18 * name_rows + 24 + 17 * i}">{escape(row)}</tspan>' for i, row in enumerate(about)
+        )
+        out.append(f'<text font-size="12" style="fill:#42586e">{spans}</text>')
         out.append("</g>")
     if data["base"] != target:
         text(340, 135, f"Task counts below compare with GitHub's {short(target, 14)} (last fetch).", 'font-size="13" fill="#5d7287"')
