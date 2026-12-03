@@ -114,6 +114,15 @@ class TrafficControlTests(GitFixture):
         self.assertNotIn("One <b>", html)
         self.assertEqual(self.git(self.repo, "status", "--porcelain").stdout, "")
 
+    def test_dashboard_counts_against_origin_when_local_main_is_behind(self) -> None:
+        self.add_origin()
+        self.push_from_elsewhere()
+        task = self.cli(self.repo, "start", "Grammar quiz")
+        self.commit(Path(task["folder"]), "quiz.txt", "quiz\n", "Quiz")
+        html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
+        self.assertIn("1 ahead, 0 behind", html)
+        self.assertIn("compare with GitHub", html)
+
     def test_start_reuses_feature_across_conversations(self) -> None:
         first = self.cli(self.repo, "start", "Grammar quiz", "--agent", "codex")
         self.assertEqual(first["action"], "created")

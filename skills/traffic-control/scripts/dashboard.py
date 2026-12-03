@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import textwrap
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -24,6 +25,10 @@ def lines(path: Path, *args: str) -> list[str]:
 
 def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
     by_branch = {task["branch"]: task for task in tasks.values()}
+    remote = run(root, "rev-list", "--left-right", "--count", f"origin/{target}...{target}").split()
+    # A local main that is only behind would count GitHub's commits as each task's own.
+    stale = len(remote) == 2 and int(remote[0]) > 0 and int(remote[1]) == 0
+    base = f"origin/{target}" if stale else target
     planes = []
     for tree in trees:
         folder = Path(tree["worktree"])
@@ -36,9 +41,9 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
             unsaved.update(lines(folder, "diff", "--name-only", "HEAD"))
             unsaved.update(lines(folder, "ls-files", "--others", "--exclude-standard"))
         head = tree.get("HEAD", "")
-        counts = run(root, "rev-list", "--left-right", "--count", f"{target}...{head}").split()
+        counts = run(root, "rev-list", "--left-right", "--count", f"{base}...{head}").split()
         behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (None, None)
-        committed = set(lines(root, "diff", "--name-only", f"{target}...{head}"))
+        committed = set(lines(root, "diff", "--name-only", f"{base}...{head}"))
         task = by_branch.get(branch, {})
         planes.append({
             "name": task.get("title") or branch or "detached",
@@ -59,10 +64,10 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
     # Suggested order: committed and saved work only, least overlap and smallest first.
     queue = sorted(
         (p for p in flying if p["ahead"] and not p["unsaved"]),
-        key=lambda p: (len(p["overlaps"]), len(p["files"]), p["name"]),
+        key=lambda p: (bool(p["behind"]), len(p["overlaps"]), len(p["files"]), p["name"]),
     )
-    remote = run(root, "rev-list", "--left-right", "--count", f"origin/{target}...{target}").split()
     return {
+        "base": base,
         "project": Path(trees[0]["worktree"]).name,
         "target": target,
         "remote": (int(remote[0]), int(remote[1])) if len(remote) == 2 else None,
@@ -95,6 +100,9 @@ def status(plane: dict) -> tuple[str, str, str]:
         return "#e09a00", "\u270f\ufe0f", f"{plane['unsaved']} unsaved file(s): commit first"
     if not plane["ahead"]:
         return "#5b7cfa", "\U0001f4a4", "Nothing new to merge"
+    if plane["behind"]:
+        extra = "; also shares files" if plane["overlaps"] else ""
+        return "#7c5cd6", "\U0001f504", f"Merge latest main into this branch first{extra}"
     if plane["overlaps"]:
         name, files = next(iter(plane["overlaps"].items()))
         more = len(files) - 1 + len(plane["overlaps"]) - 1
@@ -109,7 +117,10 @@ def next_step(data: dict) -> str:
     if main and main["unsaved"]:
         return f"Commit or set aside the unsaved files in your {target} folder"
     if data["queue"]:
-        return f'Merge "{data["queue"][0]}"'
+        first = data["queue"][0]
+        if any(p["name"] == first and p["behind"] for p in data["planes"]):
+            return f'Merge latest {target} into "{first}", test it, then merge it into {target}'
+        return f'Merge "{first}" into {target}'
     unsaved = next((p for p in data["planes"] if p["unsaved"]), None)
     if unsaved:
         return f'Commit the work in "{unsaved["name"]}"'
@@ -122,14 +133,22 @@ def short(text: str, limit: int) -> str:
     return escape(text if len(text) <= limit else text[: limit - 1] + "\u2026")
 
 
+def wrap(x: int, y: int, value: str, width: int, extra: str = "") -> str:
+    """SVG text that continues on new lines instead of being cut off."""
+    rows = textwrap.wrap(value, width) or [""]
+    spans = "".join(f'<tspan x="{x}" y="{y + 18 * i}">{escape(row)}</tspan>' for i, row in enumerate(rows))
+    return f"<text {extra}>{spans}</text>"
+
+
 def dot(x: int, y: int, colour: str) -> str:
     return f'<circle cx="{x}" cy="{y}" r="8" fill="#fff" stroke="{colour}" stroke-width="5"/>'
 
 
 def diagram(data: dict) -> str:
     target = data["target"]
-    planes = data["planes"]
-    height = 190 + 86 * len(planes)
+    order = {name: number for number, name in enumerate(data["queue"], 1)}
+    planes = sorted(data["planes"], key=lambda p: order.get(p["name"], len(order) + 1))
+    height = 190 + 116 * len(planes)
     navy, grey = "#17324d", "#9aa9b8"
     out = [f'<svg viewBox="0 0 960 {height}" role="img" aria-label="Branch map">']
 
@@ -150,19 +169,29 @@ def diagram(data: dict) -> str:
     for index in reversed(range(len(planes))):
         plane = planes[index]
         colour, _, _ = status(plane)
-        y = 180 + 86 * index
+        y = 180 + 116 * index
         out.append(f'<path d="M230 110V{y - 24}q0 24 24 24H380" fill="none" stroke="{colour}" stroke-width="6" stroke-linecap="round"/>')
     for index, plane in enumerate(planes):
         colour, icon, sentence = status(plane)
-        y = 180 + 86 * index
+        y = 180 + 116 * index
         for step in range(min(plane["ahead"] or 0, 4)):
             out.append(dot(290 + 30 * step, y, colour))
         out.append(f'<g><title>{escape(plane["name"])}: {escape(plane["folder"])}</title>')
-        text(400, y - 4, short(plane["name"], 24), bold)
-        text(400, y + 18, f'{plane["ahead"]} ahead, {plane["behind"]} behind', 'font-size="13" fill="#5d7287"')
-        out.append(f'<rect x="605" y="{y - 24}" width="345" height="48" rx="24" fill="{colour}" fill-opacity=".13"/>')
-        text(620, y + 5, f"{icon} {short(sentence, 40)}", 'font-size="14"')
+        name_rows = len(textwrap.wrap(plane["name"], 22)) or 1
+        top = y - 4 - 9 * (name_rows - 1)
+        out.append(wrap(400, top, plane["name"], 22, bold))
+        number = order.get(plane["name"])
+        out.append(f'<circle cx="160" cy="{y}" r="17" fill="{colour if number else "#dbe3ec"}"/>')
+        text(160, y + 6, str(number or "\u2013"), f'text-anchor="middle" font-weight="700" style="fill:{"#fff" if number else "#5d7287"}"')
+        text(400, top + 18 * name_rows + 4, f'{plane["ahead"]} new \u00b7 missing {plane["behind"]} from main', 'font-size="13" fill="#5d7287"')
+        rows = len(textwrap.wrap(sentence, 38)) or 1
+        box = max(48, 18 * rows + 24)
+        out.append(f'<rect x="605" y="{y - box // 2}" width="345" height="{box}" rx="20" fill="{colour}" fill-opacity=".13"/>')
+        text(620, y + 5 - 9 * (rows - 1), icon, 'font-size="14"')
+        out.append(wrap(645, y + 5 - 9 * (rows - 1), sentence, 38, 'font-size="14"'))
         out.append("</g>")
+    if data["base"] != target:
+        text(340, 135, f"Task counts below compare with GitHub's {short(target, 14)} (last fetch).", 'font-size="13" fill="#5d7287"')
     out.append("</svg>")
     return "".join(out)
 
@@ -194,6 +223,8 @@ summary{{cursor:pointer;font-weight:700}} pre{{overflow:auto}} code{{font-size:1
 <h1>{escape(data['project'])}</h1>
 <p>Snapshot taken {datetime.now():%b %d, %H:%M}. Run dashboard again to refresh.</p>
 <div class="next">NEXT: {escape(next_step(data))}</div>
+<p><b>Key:</b> \u2460 numbers = suggested merge order (\u2013 = not ready) &nbsp; \u2705 up to date, no shared files &nbsp; \U0001f504 behind: merge main into it first &nbsp; \u26a0\ufe0f shares files &nbsp; \u270f\ufe0f commit first &nbsp; \U0001f4a4 nothing new</p>
+<p><b>new</b> = commits only on that branch (ahead). <b>missing from main</b> = commits on main that the branch lacks (behind).</p>
 <div class="map">{diagram(data)}{empty}</div>
 <details><summary>Shared files</summary><ul>{shared or '<li>None found.</li>'}</ul></details>
 <details><summary>Folders and branches</summary><ul>{folders}</ul></details>
