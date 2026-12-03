@@ -94,48 +94,48 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
 def remote_sentence(data: dict) -> str:
     target = data["target"]
     if data["remote"] is None:
-        return f"No origin/{target} to compare with."
+        return f"There is no GitHub copy of {target} to compare with."
     behind, ahead = data["remote"]
     if ahead and behind:
-        return f"Local {target} and origin/{target} have diverged: {ahead} only here, {behind} only there."
+        return f"Your Mac and GitHub each have changes on {target} that the other doesn't."
     if ahead:
-        return f"Local {target} has {ahead} commit(s) not pushed yet."
+        return f"{ahead} commit(s) on your Mac are not on GitHub yet."
     if behind:
-        return f"Local {target} is {behind} commit(s) behind origin/{target}. Pull before merging."
-    return f"Local {target} matches origin/{target} as of the last fetch."
+        return f"Your Mac's {target} is out of date: GitHub has {behind} newer commit(s)."
+    return f"Your Mac's {target} matches GitHub (last time it checked)."
 
 
 def status(plane: dict) -> tuple[str, str, str]:
     """Colour, icon and one plain sentence for a task."""
     if plane["missing"]:
-        return "#8a8f98", "\u2754", "Folder is missing"
+        return "#8a8f98", "\u2754", "Its folder is missing"
     if plane["unsaved"]:
-        return "#e09a00", "\u270f\ufe0f", f"{plane['unsaved']} unsaved file(s): commit first"
+        return "#e09a00", "\u270f\ufe0f", f"{plane['unsaved']} file(s) not committed yet"
     if plane["safe"]:
-        return "#0f8a8a", "\U0001f9f9", "Safe to clean up: its commits are on GitHub"
+        return "#0f8a8a", "\U0001f9f9", "Safe to delete: this work is already on GitHub"
     if not plane["ahead"]:
-        return "#5b7cfa", "\U0001f4a4", "Nothing new to merge"
+        return "#5b7cfa", "\U0001f4a4", "No new work to add"
     if plane["behind"]:
-        extra = "; also shares files" if plane["overlaps"] else ""
-        return "#7c5cd6", "\U0001f504", f"Merge latest main into this branch first{extra}"
+        extra = ". It also edits the same files as another task" if plane["overlaps"] else ""
+        return "#7c5cd6", "\U0001f504", f"First, bring in the newest changes from main{extra}"
     if plane["overlaps"]:
         name, files = next(iter(plane["overlaps"].items()))
         more = len(files) - 1 + len(plane["overlaps"]) - 1
-        return "#e4572e", "\u26a0\ufe0f", f"Shares {files[0]} with {name}" + (" and more" if more else "")
-    return "#2a9d6f", "\u2705", "Ready to check and merge"
+        return "#e4572e", "\u26a0\ufe0f", f"Edits {files[0]}, and so does {name}" + (" (plus other overlaps)" if more else "")
+    return "#2a9d6f", "\u2705", "Ready to test, then add to main"
 
 
 def next_step(data: dict) -> str:
     target, remote, main = data["target"], data["remote"], data["main"]
     if remote and remote[0]:
-        return f"Bring local {target} up to date with origin/{target} before merging"
+        return f"Update your Mac's {target} with the newest changes from GitHub"
     if main and main["unsaved"]:
-        return f"Commit or set aside the unsaved files in your {target} folder"
+        return f"Commit or set aside the changed files in your {target} folder"
     if data["queue"]:
         first = data["queue"][0]
         if any(p["name"] == first and p["behind"] for p in data["planes"]):
-            return f'Merge latest {target} into "{first}", test it, then merge it into {target}'
-        return f'Merge "{first}" into {target}'
+            return f'Bring the newest {target} into "{first}", test it, then add it to {target}'
+        return f'Test "{first}", then add it to {target}'
     unsaved = next((p for p in data["planes"] if p["unsaved"]), None)
     if unsaved:
         return f'Commit the work in "{unsaved["name"]}"'
@@ -172,12 +172,12 @@ def diagram(data: dict) -> str:
 
     bold = 'font-weight="700"'
     # GitHub's copy, then the local main line.
-    text(20, 45, f"GitHub {short(target, 14)}", bold)
+    text(20, 45, f"{short(target, 14)} on GitHub", bold)
     out.append(f'<path d="M190 40H330" stroke="{grey}" stroke-width="6" stroke-linecap="round"/>')
     out.append(dot(200, 40, grey) + dot(320, 40, grey))
     out.append(f'<path d="M320 52V98" stroke="{grey}" stroke-width="3" stroke-dasharray="4 6"/>')
     text(340, 80, short(remote_sentence(data), 80), 'font-size="14"')
-    text(20, 115, f"Local {short(target, 14)}", bold)
+    text(20, 115, f"{short(target, 14)} on your Mac", bold)
     out.append(f'<path d="M190 110H920l-14 -10m14 10l-14 10" fill="none" stroke="{navy}" stroke-width="6" stroke-linecap="round"/>')
     out.append(dot(200, 110, navy) + dot(260, 110, navy) + dot(320, 110, navy))
     # Longest drop first so earlier branches are painted on top of later trunks.
@@ -212,7 +212,7 @@ def diagram(data: dict) -> str:
         out.append(f'<text font-size="12" style="fill:#42586e">{spans}</text>')
         out.append("</g>")
     if data["base"] != target:
-        text(340, 135, f"Task counts below compare with GitHub's {short(target, 14)} (last fetch).", 'font-size="13" fill="#5d7287"')
+        text(340, 135, f"Your Mac's copy is old, so tasks below are compared with GitHub's {short(target, 14)}.", 'font-size="13" fill="#5d7287"')
     out.append("</svg>")
     return "".join(out)
 
@@ -230,19 +230,19 @@ def instructions(data: dict) -> str:
 
     steps = []
     if remote and remote[0] and remote[1]:
-        steps.append(f"<b>Sort out {escape(target)} first.</b> It and GitHub each have commits the other lacks. Ask an agent to explain both sides before changing anything.")
+        steps.append(f"<b>Sort out {escape(target)} first.</b> Your Mac and GitHub each have changes the other doesn't. Ask an agent to explain both before changing anything.")
     elif remote and remote[0]:
         if main:
             command = f"git -C {shlex.quote(main['folder'])} pull --ff-only"
         else:
             command = f"git -C {project} fetch origin {shlex.quote(target + ':' + target)}"
-        steps.append(f"<b>Update local {escape(target)}.</b>{code(command)}If Git refuses, stop and ask for help.")
+        steps.append(f"<b>Get the newest {escape(target)} from GitHub.</b> Run this in Terminal:{code(command)}If you see an error, stop and ask for help.")
     if main and main["unsaved"]:
-        steps.append(f"<b>Commit or set aside</b> the {main['unsaved']} unsaved file(s) in your {escape(target)} folder.")
+        steps.append(f"<b>Commit or set aside</b> the {main['unsaved']} changed file(s) in your {escape(target)} folder.")
     planes = {p["name"]: p for p in data["planes"]}
     for position, name in enumerate(data["queue"]):
         plane = planes[name]
-        later = " After the steps above, run the dashboard again before this one." if position else ""
+        later = " Finish the steps above and refresh the dashboard before starting this one." if position else ""
         text = f"<b>{escape(name)}</b>.{later}"
         if plane["behind"] or position:
             text += say(f"Merge the latest {target} into this branch, resolve any conflicts and run the tests.")
@@ -251,29 +251,29 @@ def instructions(data: dict) -> str:
         if plane["overlaps"]:
             files = sorted({f for shared in plane["overlaps"].values() for f in shared})
             more = f" and {len(files) - 3} more" if len(files) > 3 else ""
-            text += f"<p>Check these shared files carefully: {escape(', '.join(files[:3]))}{more}.</p>"
-        text += f"<p>When tests pass, merge it into {escape(target)} and push. If this project uses pull requests, do that on GitHub, then update local {escape(target)}.</p>"
+            text += f"<p>Another task edits these files too, so check them carefully: {escape(', '.join(files[:3]))}{more}.</p>"
+        text += f"<p>When the tests pass, add it to {escape(target)} (merge) and send it to GitHub (push). If you use pull requests, merge on GitHub, then get the newest {escape(target)} onto your Mac.</p>"
         steps.append(text)
     for plane in data["planes"]:
         if plane["unsaved"]:
-            steps.append(f"<b>{escape(plane['name'])}</b> has unsaved files.{say('Show me the uncommitted changes, then commit the ones that belong to this task.')}")
+            steps.append(f"<b>{escape(plane['name'])}</b> has changes that are not committed.{say('Show me the uncommitted changes, then commit the ones that belong to this task.')}")
     for plane in data["planes"]:
         if plane["safe"]:
             commands = f"git -C {project} worktree remove {shlex.quote(plane['folder'])}\ngit -C {project} branch -d {shlex.quote(plane['branch'])}"
-            steps.append(f"<b>Optional cleanup: {escape(plane['name'])}.</b> First close its chats and save any .env or other ignored files.{code(commands)}If Git refuses, do not force it.")
+            steps.append(f"<b>Optional: delete {escape(plane['name'])}.</b> First close its chats. Copy out any private settings files (such as .env), because deleting the folder removes them. Then run:{code(commands)}If you see an error, do not force it.")
     items = "".join(f"<li>{step}</li>" for step in steps) or "<li>Nothing to do right now.</li>"
     return f"<details open><summary>What to do, in order</summary><ol>{items}</ol></details>"
 
 
 COMMANDS = [
-    ('start "Name"', "Create or reuse a task's worktree"),
-    ('start "Name" --parallel', "Make a second attempt at a task"),
-    ('resume "Name"', "Find a task to continue"),
-    ("status", "List tracked tasks"),
+    ('start "Name"', "Start a task in its own folder"),
+    ('start "Name" --parallel', "Try the same task a second way"),
+    ('resume "Name"', "Pick up a task again"),
+    ("status", "List your tasks"),
     ('handoff "Name" --note "..."', "Save a note for the next chat"),
-    ('preview "Name"', "Start a browser link (--status to check, --stop to end)"),
-    ('merge "Name"', "Check whether a task is ready to merge"),
-    ('merge "Name" --apply', "Merge into local main (does not push)"),
+    ('preview "Name"', "Try the task in your browser (--stop to end)"),
+    ('merge "Name"', "Check whether a task can be added to main"),
+    ('merge "Name" --apply', "Add to main on your Mac (not sent to GitHub)"),
     ("dashboard", "Refresh this picture"),
     ("dashboard --watch", "Keep it updating until stopped"),
 ]
@@ -320,7 +320,7 @@ def page(data: dict) -> str:
         f"<code>{escape(p['folder'])}</code></li>"
         for p in data["planes"]
     )
-    empty = "" if data["planes"] else "<p>No task branches in separate worktrees yet.</p>"
+    empty = "" if data["planes"] else "<p>No tasks in separate folders yet.</p>"
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Traffic Control: {escape(data['project'])}</title>
@@ -333,14 +333,14 @@ main{{max-width:1000px;margin:auto;padding:24px}}
 summary{{cursor:pointer;font-weight:700}} td{{padding:4px 14px 4px 0;vertical-align:top}} pre{{overflow:auto;background:#eef2f7;padding:8px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}} li{{margin-bottom:12px}} code{{font-size:12px;overflow-wrap:anywhere}}
 </style><main>
 <h1>{escape(data['project'])}</h1>
-<p>Snapshot taken {datetime.now():%b %d, %H:%M}. <span id="live">{f"Watching: updates about every {data['refresh']} seconds." if data.get("refresh") else "Run dashboard again to refresh."}</span></p>
-<div class="next">NEXT: {escape(next_step(data))}</div>
-<p><b>Key:</b> \u2460 numbers = suggested merge order (\u2013 = not ready) &nbsp; \u2705 up to date, no shared files &nbsp; \U0001f504 behind: merge main into it first &nbsp; \u26a0\ufe0f shares files &nbsp; \u270f\ufe0f commit first &nbsp; \U0001f4a4 nothing new &nbsp; \U0001f9f9 safe to clean up (removing a worktree also deletes ignored files such as .env)</p>
-<p><b>new</b> = commits only on that branch (ahead). <b>missing from main</b> = commits on main that the branch lacks (behind).</p>
+<p>Snapshot taken {datetime.now():%b %d, %H:%M}. <span id="live">{f"Watching: updates about every {data['refresh']} seconds." if data.get("refresh") else "Run the dashboard again to refresh."}</span></p>
+<div class="next">DO THIS NEXT: {escape(next_step(data))}</div>
+<p><b>Key:</b> \u2460 numbers = suggested order for adding to main (\u2013 = nothing to add yet) &nbsp; \u2705 ready to test &nbsp; \U0001f504 needs newer changes from main &nbsp; \u26a0\ufe0f edits the same files as another task &nbsp; \u270f\ufe0f not committed yet &nbsp; \U0001f4a4 no new work &nbsp; \U0001f9f9 safe to delete</p>
+<p>A <b>commit</b> is a saved checkpoint. <b>new</b> = checkpoints only this task has. <b>missing from main</b> = checkpoints on main this task doesn't have yet.</p>
 <div class="map">{diagram(data)}{empty}</div>
 {instructions(data)}
 {command_list()}
-<details><summary>Shared files</summary><ul>{shared or '<li>None found.</li>'}</ul></details>
-<details><summary>Folders and branches</summary><ul>{folders}</ul></details>
-<details><summary>Full git tree</summary><pre>{escape(data['tree'])}</pre></details>
+<details><summary>Files edited by more than one task</summary><ul>{shared or '<li>None found.</li>'}</ul></details>
+<details><summary>Where each task lives</summary><ul>{folders}</ul></details>
+<details><summary>Full history (git tree)</summary><pre>{escape(data['tree'])}</pre></details>
 </main>{live_script(data.get("refresh"))}</html>"""

@@ -108,7 +108,7 @@ class TrafficControlTests(GitFixture):
             self.commit(Path(task["folder"]), "feature.txt", f"{name}\n", name)
         result = self.cli(self.repo, "dashboard")
         html = Path(result["path"]).read_text(encoding="utf-8")
-        self.assertIn("Shares feature.txt", html)
+        self.assertIn("Edits feature.txt", html)
         self.assertIn("feature.txt", html)
         self.assertIn("One &lt;b&gt;", html)
         self.assertNotIn("One <b>", html)
@@ -121,7 +121,7 @@ class TrafficControlTests(GitFixture):
         self.commit(Path(task["folder"]), "quiz.txt", "quiz\n", "Quiz")
         html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
         self.assertIn("1 new \u00b7 missing 0 from main", html)
-        self.assertIn("compare with GitHub", html)
+        self.assertIn("compared with GitHub", html)
         self.assertIn("pull --ff-only", html)
         self.assertIn("Run the tests and tell me", html)
         self.assertIn("<summary>Commands</summary>", html)
@@ -134,11 +134,11 @@ class TrafficControlTests(GitFixture):
         self.commit(done, "done.txt", "done\n", "Add the done screen")
         html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
         self.assertIn("Add the done screen", html)
-        self.assertNotIn("Safe to clean up: its", html)
+        self.assertNotIn("Safe to delete: this", html)
         self.cli(self.repo, "merge", "Done task", "--apply")
         self.git(self.repo, "push", "origin", "main")
         html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
-        self.assertEqual(html.count("Safe to clean up: its"), 1)
+        self.assertEqual(html.count("Safe to delete: this"), 1)
 
     def test_dashboard_watch_rewrites_a_self_reloading_page_until_interrupted(self) -> None:
         process = subprocess.Popen(
