@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import textwrap
 from datetime import datetime
@@ -79,6 +80,7 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
     )
     return {
         "base": base,
+        "root": trees[0]["worktree"],
         "project": Path(trees[0]["worktree"]).name,
         "target": target,
         "remote": (int(remote[0]), int(remote[1])) if len(remote) == 2 else None,
@@ -215,6 +217,74 @@ def diagram(data: dict) -> str:
     return "".join(out)
 
 
+def instructions(data: dict) -> str:
+    """A checklist built from this snapshot. Nothing here is run for the user."""
+    target, remote, main = data["target"], data["remote"], data["main"]
+    project = shlex.quote(data["root"])
+
+    def code(command: str) -> str:
+        return f"<pre>{escape(command)}</pre>"
+
+    def say(message: str) -> str:
+        return f"<p>Paste into that branch's chat:</p>{code(message)}"
+
+    steps = []
+    if remote and remote[0] and remote[1]:
+        steps.append(f"<b>Sort out {escape(target)} first.</b> It and GitHub each have commits the other lacks. Ask an agent to explain both sides before changing anything.")
+    elif remote and remote[0]:
+        if main:
+            command = f"git -C {shlex.quote(main['folder'])} pull --ff-only"
+        else:
+            command = f"git -C {project} fetch origin {shlex.quote(target + ':' + target)}"
+        steps.append(f"<b>Update local {escape(target)}.</b>{code(command)}If Git refuses, stop and ask for help.")
+    if main and main["unsaved"]:
+        steps.append(f"<b>Commit or set aside</b> the {main['unsaved']} unsaved file(s) in your {escape(target)} folder.")
+    planes = {p["name"]: p for p in data["planes"]}
+    for position, name in enumerate(data["queue"]):
+        plane = planes[name]
+        later = " After the steps above, run the dashboard again before this one." if position else ""
+        text = f"<b>{escape(name)}</b>.{later}"
+        if plane["behind"] or position:
+            text += say(f"Merge the latest {target} into this branch, resolve any conflicts and run the tests.")
+        else:
+            text += say("Run the tests and tell me whether this branch is ready to merge.")
+        if plane["overlaps"]:
+            files = sorted({f for shared in plane["overlaps"].values() for f in shared})
+            more = f" and {len(files) - 3} more" if len(files) > 3 else ""
+            text += f"<p>Check these shared files carefully: {escape(', '.join(files[:3]))}{more}.</p>"
+        text += f"<p>When tests pass, merge it into {escape(target)} and push. If this project uses pull requests, do that on GitHub, then update local {escape(target)}.</p>"
+        steps.append(text)
+    for plane in data["planes"]:
+        if plane["unsaved"]:
+            steps.append(f"<b>{escape(plane['name'])}</b> has unsaved files.{say('Show me the uncommitted changes, then commit the ones that belong to this task.')}")
+    for plane in data["planes"]:
+        if plane["safe"]:
+            commands = f"git -C {project} worktree remove {shlex.quote(plane['folder'])}\ngit -C {project} branch -d {shlex.quote(plane['branch'])}"
+            steps.append(f"<b>Optional cleanup: {escape(plane['name'])}.</b> First close its chats and save any .env or other ignored files.{code(commands)}If Git refuses, do not force it.")
+    items = "".join(f"<li>{step}</li>" for step in steps) or "<li>Nothing to do right now.</li>"
+    return f"<details open><summary>What to do, in order</summary><ol>{items}</ol></details>"
+
+
+COMMANDS = [
+    ('start "Name"', "Create or reuse a task's worktree"),
+    ('start "Name" --parallel', "Make a second attempt at a task"),
+    ('resume "Name"', "Find a task to continue"),
+    ("status", "List tracked tasks"),
+    ('handoff "Name" --note "..."', "Save a note for the next chat"),
+    ('preview "Name"', "Start a browser link (--status to check, --stop to end)"),
+    ('merge "Name"', "Check whether a task is ready to merge"),
+    ('merge "Name" --apply', "Merge into local main (does not push)"),
+    ("dashboard", "Refresh this picture"),
+]
+
+
+def command_list() -> str:
+    # The installed folder name is what people type, so a renamed copy shows its own name.
+    skill = escape(Path(__file__).resolve().parents[1].name)
+    rows = "".join(f"<tr><td><code>/{skill} {escape(c)}</code></td><td>{escape(d)}</td></tr>" for c, d in COMMANDS)
+    return f"<details open><summary>Commands</summary><p>In Codex, type $ instead of /.</p><table>{rows}</table></details>"
+
+
 def page(data: dict) -> str:
     shared = "".join(
         f"<li><b>{escape(p['name'])}</b> and <b>{escape(other)}</b>: {escape(', '.join(files))}</li>"
@@ -237,7 +307,7 @@ main{{max-width:1000px;margin:auto;padding:24px}}
 .map,details{{background:#fff;border-radius:18px;padding:16px 20px;margin:14px 0;box-shadow:0 4px 18px #17324d14}}
 .map{{overflow-x:auto}} .map svg{{display:block;width:100%;min-width:720px;fill:#17324d}}
 .next{{background:#ffd84d;border-radius:18px;padding:14px 22px;font-size:19px;font-weight:700}}
-summary{{cursor:pointer;font-weight:700}} pre{{overflow:auto}} code{{font-size:12px;overflow-wrap:anywhere}}
+summary{{cursor:pointer;font-weight:700}} td{{padding:4px 14px 4px 0;vertical-align:top}} pre{{overflow:auto;background:#eef2f7;padding:8px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}} li{{margin-bottom:12px}} code{{font-size:12px;overflow-wrap:anywhere}}
 </style><main>
 <h1>{escape(data['project'])}</h1>
 <p>Snapshot taken {datetime.now():%b %d, %H:%M}. Run dashboard again to refresh.</p>
@@ -245,6 +315,8 @@ summary{{cursor:pointer;font-weight:700}} pre{{overflow:auto}} code{{font-size:1
 <p><b>Key:</b> \u2460 numbers = suggested merge order (\u2013 = not ready) &nbsp; \u2705 up to date, no shared files &nbsp; \U0001f504 behind: merge main into it first &nbsp; \u26a0\ufe0f shares files &nbsp; \u270f\ufe0f commit first &nbsp; \U0001f4a4 nothing new &nbsp; \U0001f9f9 safe to clean up (removing a worktree also deletes ignored files such as .env)</p>
 <p><b>new</b> = commits only on that branch (ahead). <b>missing from main</b> = commits on main that the branch lacks (behind).</p>
 <div class="map">{diagram(data)}{empty}</div>
+{instructions(data)}
+{command_list()}
 <details><summary>Shared files</summary><ul>{shared or '<li>None found.</li>'}</ul></details>
 <details><summary>Folders and branches</summary><ul>{folders}</ul></details>
 <details><summary>Full git tree</summary><pre>{escape(data['tree'])}</pre></details>

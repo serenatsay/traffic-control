@@ -122,6 +122,10 @@ class TrafficControlTests(GitFixture):
         html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
         self.assertIn("1 new \u00b7 missing 0 from main", html)
         self.assertIn("compare with GitHub", html)
+        self.assertIn("pull --ff-only", html)
+        self.assertIn("Run the tests and tell me", html)
+        self.assertIn("<summary>Commands</summary>", html)
+        self.assertIn("What to do, in order", html)
 
     def test_dashboard_summarises_and_only_offers_cleanup_for_pushed_work(self) -> None:
         self.add_origin()
