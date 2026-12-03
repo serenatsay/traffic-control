@@ -31,11 +31,15 @@ When you are happy with a feature, say:
 
 It reviews the changes, runs the project's checks, and checks for merge problems before merging locally. Merging brings the committed changes into your main branch and leaves the task folder in place. To keep working on the same task, continue in that folder or say `$traffic-control resume "Grammar quiz"` in a new conversation. When you have more changes ready, merge the task again. If your project uses GitHub pull requests, it follows that process instead.
 
-Traffic Control does not require a coordinator chat or a dashboard. It does not automatically read the contents of other conversations. Use a handoff note when moving work from one conversation to another.
+Traffic Control does not require a coordinator chat or a dashboard. It does not use or show the contents of other conversations. Use a handoff note when moving work from one conversation to another.
 
 ## Dashboard
 
 Say `/traffic-control map` (`$traffic-control map` in Codex) to open a one-page branch map of this project: your next step, a numbered merge order, worktrees, new and missing commits, shared files, how much of each task is uploaded to GitHub, and the git tree. It checks for changes every 10 seconds for up to 8 hours; say `map stop` to end it sooner.
+
+Each task shows one message to paste when there is something you can do now. If uncommitted work matches main, another branch or another folder, the map says so and asks for a comparison before anything is committed. It also says when a task's commits are already in main as separate copies.
+
+The map also shows which chat belongs to each branch, so you know where to paste. Chats link themselves when they use Traffic Control inside a task's folder. For any other branch, say `/traffic-control link "Grammar quiz"` (or the branch name) in the chat that is working on it. Nothing is guessed: until a chat links itself, the map says "Chat not linked". For linked chats, Traffic Control looks up only the name and whether the chat is archived, in the Codex and Claude apps' own files on your Mac. It never changes those files.
 
 If the project deploys to Cloudflare Pages through a GitHub Actions workflow, and you are signed in to the GitHub CLI, the map also shows a **Live site** row. It names a live commit only when the public site's files match that deploy's build; otherwise it says "Not verified". It checks about once a minute and never deploys.
 
@@ -62,6 +66,7 @@ The skill needs Git 2.38 or newer and Python 3.10 or newer. Git 2.38 added the c
 - `start` uses the project's current linked worktree when there is one. Otherwise it creates a branch such as `traffic/grammar-quiz` and a sibling folder such as `perrito-traffic-control/grammar-quiz`. It fetches `origin` when available and starts from the default branch, using your local copy if it has unpushed commits. If the local and `origin` copies have diverged, it stops and asks you to choose.
 - Repeating `start` with the same feature name returns its existing folder, even after a merge. An explicit parallel attempt gets another branch and folder.
 - A small task list lives in the repository's Git metadata. It is shared by the repository's local worktrees and is not added to your source files.
+- `link`, and `start`, `resume` and `handoff` when run from the task's folder, save the chat's ID next to the task list. A branch can have several chats; the newest link that is not archived is the one the map names.
 - `preview` currently recognizes npm projects whose dev script runs Vite. It installs dependencies in the task worktree when needed, chooses a free localhost port, waits for the server to respond, and records its process and log in local Git metadata. Repeating the command returns the existing link. `--stop` stops only the server Traffic Control started for that task.
 - `merge` first checks that the feature and destination have no uncommitted changes, the destination is current with its last fetched remote state, and Git sees no text conflicts. The read-only preview does not contact the network. `merge --apply` fetches `origin` and repeats those checks immediately before changing the destination. The skill runs your project's relevant checks before it applies a local merge. New commits in the same task folder can be merged again; repeating a merge without new changes makes no commit.
 - If the work was already merged outside Traffic Control, including a squash merge with the same resulting files, `merge --apply` records that result without changing the main branch. After a squash merge it also joins the task branch to main's history so later edits to the same files can merge correctly.
@@ -73,6 +78,7 @@ The helper can also be used directly from a terminal:
 python3 skills/traffic-control/scripts/traffic_control.py start "Grammar quiz"
 python3 skills/traffic-control/scripts/traffic_control.py status
 python3 skills/traffic-control/scripts/traffic_control.py resume "Grammar quiz"
+python3 skills/traffic-control/scripts/traffic_control.py link "Grammar quiz"   # only from inside a chat
 python3 skills/traffic-control/scripts/traffic_control.py preview "Grammar quiz"
 python3 skills/traffic-control/scripts/traffic_control.py preview "Grammar quiz" --stop
 python3 skills/traffic-control/scripts/traffic_control.py merge "Grammar quiz"

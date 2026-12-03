@@ -5,9 +5,10 @@ from __future__ import annotations
 from html import escape
 from math import ceil
 
-from map_steps import (
-    MAIN, TERMINAL, Step, build_steps, copy_box, delete_number, map_box, queued, waiting_on_main,
-)
+import next_actions
+from map_boxes import MAIN, TERMINAL, Step, copy_box
+from map_chats import chat_height, chat_line
+from map_steps import build_steps, delete_number, map_box, message_owner, queued, waiting_on_main
 from map_text import clean, clip, fit, line_count, width
 
 
@@ -25,24 +26,29 @@ def remote_sentence(data: dict) -> str:
     return f"Your Mac's {target} matches GitHub (last time it checked)."
 
 
-def status(plane: dict) -> tuple[str, str, str]:
+def status(plane: dict, target: str = "main", owner: str = "") -> tuple[str, str, str]:
     """Colour, icon and one plain sentence for a task."""
+    target = clean(target)
     if plane["missing"]:
-        return "#8a8f98", "\u2754", "Its folder is missing"
+        return "#8a8f98", "\u2754", "Its folder is missing. It may have been moved or deleted"
     if plane["unsaved"]:
-        return "#e09a00", "\u270f\ufe0f", f"{plane['unsaved']} file(s) not committed yet"
+        return "#e09a00", *next_actions.uncommitted_status(plane, owner)
     if plane["safe"]:
         return "#0f8a8a", "\U0001f9f9", "Safe to delete: this work is already on GitHub"
+    if plane.get("already_in_main"):
+        return "#5b7cfa", "\U0001f4a4", f"Its commits are {next_actions.already_there(target)}"
+    if plane["ahead"] is None:
+        return "#8a8f98", "\u2754", f"Could not compare it with {target}"
     if not plane["ahead"]:
         return "#5b7cfa", "\U0001f4a4", "No new work to add"
     if plane["behind"]:
         extra = ". It also edits the same files as another task" if plane["overlaps"] else ""
-        return "#7c5cd6", "\U0001f504", f"First, bring in the newest changes from main{extra}"
+        return "#7c5cd6", "\U0001f504", f"First, bring in the newest changes from {target}{extra}"
     if plane["overlaps"]:
         name, files = next(iter(plane["overlaps"].items()))
         more = len(files) - 1 + len(plane["overlaps"]) - 1
-        return "#e4572e", "\u26a0\ufe0f", f"Edits {files[0]}, and so does {name}" + (" (plus other overlaps)" if more else "")
-    return "#2a9d6f", "\u2705", "Ready to test, then add to main"
+        return "#e4572e", "\u26a0\ufe0f", f"Edits {clean(files[0])}, and so does {clean(name)}" + (" (plus other overlaps)" if more else "")
+    return "#2a9d6f", "\u2705", f"Ready to test, then add to {target}"
 
 
 def upload_note(plane: dict, target: str) -> str:
@@ -103,7 +109,8 @@ def live_text(live: dict, target: str) -> tuple[str, str, list[str]]:
     host = clean(live["url"])
     headline, subject = f"Live: {sha}", clean(live["subject"])
     if subject:
-        headline += f" \u201c{fit(subject, 14, 600 - width(headline + ' \u201c\u201d', 14))}\u201d"
+        room = 600 - width(headline + " \u201c\u201d", 14)
+        headline += f" \u201c{fit(subject, 14, room)}\u201d"
     return colour, headline, [f"Verified {when}.", *parts, *([host] if host else [])]
 
 
@@ -129,12 +136,13 @@ def live_row(live: dict, target: str) -> str:
 
 # Words over the drawing stay the same size while the drawing shrinks to its narrowest
 # width, so every height below is worked out for that width.
-WIDE, NARROWEST = 960, 880
+WIDE, NARROWEST = 960, 912
 SCALE = NARROWEST / WIDE
 NAVY, GREY = "#17324d", "#9aa9b8"
 NAME_X, STATUS_X, UNDER_X = 400, 605, 345
 NAME_ROOM, STATUS_ROOM, UNDER_ROOM = 195, 345, 605
-FIRST_ROW, ROW_STEP, ROW_GAP, LAST_GAP = 180, 124, 18, 84
+FIRST_ROW, ROW_STEP, ROW_GAP, LAST_GAP = 180, 124, 40, 84
+MESSAGE_ROOM = 220  # Text under a task wraps at this many pixels at every size, so its height is known.
 
 
 def units(pixels: float) -> int:
@@ -151,25 +159,25 @@ def count_line(plane: dict) -> str:
 
 
 def name_height(plane: dict) -> int:
-    rows = line_count(plane["name"], 16, NAME_ROOM * SCALE)
+    rows = line_count(plane["name"], 15.8, NAME_ROOM * SCALE)
     counts = line_count(count_line(plane), 13, NAME_ROOM * SCALE)
-    return units(19 * rows + 3 + 18 * counts)
+    return units(19 * rows + chat_height(plane, NAME_ROOM * SCALE) + 3 + 18 * counts)
 
 
-def status_height(plane: dict, target: str, has_link: bool) -> int:
+def status_height(plane: dict, target: str, has_link: bool, owner: str = "") -> int:
     room = STATUS_ROOM * SCALE - 51  # Padding, icon and the gap after it.
-    rows = line_count(status(plane)[2], 14, room - (54 if has_link else 0))
+    rows = line_count(status(plane, target, owner)[2], 14, room - (54 if has_link else 0))
     note = upload_note(plane, target)
     notes = line_count(note, 12.5, room - 24 - (54 if has_link else 0)) if note else 0
     return units(max(46, 18 + 19 * rows + (3 + 17 * notes if notes else 0)))
 
 
 def box_height(text: str, kind: str, room: float) -> int:
-    inner = room * SCALE - 115  # Borders, padding and the copy button's space.
+    inner = room * SCALE - 115 if kind == TERMINAL else MESSAGE_ROOM  # Borders, padding and the copy button's space.
     if kind == TERMINAL:
         rows = sum(ceil((len(line.encode()) + 3) / (inner / 7.9 - 3)) for line in text.splitlines())
         return units(64 + 21 * rows)
-    return units(62 + 21 * line_count(text, 14, inner))
+    return units(58 + 21 * line_count(text, 14, inner))
 
 
 def place(x: float, y: float, top: float, height: float) -> str:
@@ -222,7 +230,7 @@ def row_tops(planes: list[dict], steps: list[Step], target: str, start: int) -> 
     centres: list[int] = []
     below = 0
     for plane in planes:
-        pill = status_height(plane, target, delete_number(steps, plane) is not None)
+        pill = status_height(plane, target, delete_number(steps, plane) is not None, message_owner(steps, plane))
         half = ceil(max(name_height(plane), pill, 34) / 2)
         if centres:
             y = max(centres[-1] + ROW_STEP, centres[-1] + below + ROW_GAP + half)
@@ -251,17 +259,19 @@ def marker(y: int, number: int, colour: str, filled: bool) -> str:
 
 
 def row_words(plane: dict, steps: list[Step], target: str, number: int, spot: tuple[float, float, float]) -> str:
-    """The name, counts, advice and message of one row, in reading order."""
-    colour, icon, sentence = status(plane)
+    """The name, chat, counts, advice and message of one row, in reading order."""
+    name = clean(plane["name"])
+    colour, icon, sentence = status(plane, target, message_owner(steps, plane))
     turn = f'<span class="vh">Number {number} in the order: </span>' if number else ""
     note = upload_note(plane, target)
     small = f"<small><span>\u2601\ufe0f</span><span>{note}</span></small>" if note else ""
     number_of_step = delete_number(steps, plane)
-    how = f'<a class="how" href="#step-{number_of_step}" aria-label="{escape("How to delete " + plane["name"])}">How</a>' if number_of_step else ""
+    how = f'<a class="how" href="#step-{number_of_step}" aria-label="{escape("How to delete " + name)}">How</a>' if number_of_step else ""
     box = map_box(steps, plane)
+    hint = f"{name}: {clean(plane['folder'])}"
     return (
-        f'<div class="name" style="{place(NAME_X, *spot)}" title="{escape(plane["name"] + ": " + plane["folder"])}">'
-        f'{turn}<b>{escape(plane["name"])}</b><span class="counts">{count_line(plane)}</span></div>'
+        f'<div class="name" style="{place(NAME_X, *spot)}" title="{escape(hint)}">'
+        f'{turn}<b>{escape(name)}</b>{chat_line(plane)}<span class="counts">{count_line(plane)}</span></div>'
         f'<div class="side" style="{place(STATUS_X, *spot)}"><div class="st" style="--c:{colour}22">'
         f'<span class="ico" aria-hidden="true">{icon}</span><span class="say">{escape(sentence, quote=False)}{small}</span>{how}</div>'
         f'{copy_box(box, "on-map") if box else ""}</div>'
@@ -283,10 +293,10 @@ def diagram(data: dict, steps: list[Step] | None = None) -> str:
     out.append(trunk(data))
     # Longest drop first so earlier branches are painted on top of later trunks.
     for plane, y in reversed(list(zip(planes, centres))):
-        out.append(f'<path d="M230 110V{y - 24}q0 24 24 24H380" fill="none" stroke="{status(plane)[0]}" stroke-width="6" stroke-linecap="round"/>')
+        out.append(f'<path d="M230 110V{y - 24}q0 24 24 24H380" fill="none" stroke="{status(plane, target)[0]}" stroke-width="6" stroke-linecap="round"/>')
     overlay = [f'<div class="main-words" style="{place(UNDER_X, 126, top, tall)}">{words}</div>'] if words else []
     for index, (plane, y) in enumerate(zip(planes, centres)):
-        colour = status(plane)[0]
+        colour = status(plane, target)[0]
         number = index + 1 if index < len(queue) else 0
         out.extend(dot(290 + 30 * step, y, colour) for step in range(min(plane["ahead"] or 0, 4)))
         out.append(marker(y, number, colour, index == 0 and not waiting_on_main(steps)))

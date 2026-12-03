@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hermetic  # noqa: F401  (must come first)
 import re
 import sys
 import unittest
@@ -18,7 +19,7 @@ import map_text  # noqa: E402
 
 TEST = "Run the tests and tell me whether this branch is ready to merge."
 MERGE = "Merge the latest main into this branch, resolve any conflicts and run the tests."
-COMMIT = "Show me the uncommitted changes, then commit the ones that belong to this task."
+COMMIT = "Show me the uncommitted changes. Ask before committing, and don't discard any."
 
 
 def plane(name: str, **extra) -> dict:
@@ -29,7 +30,7 @@ def plane(name: str, **extra) -> dict:
 
 
 def project(*planes: dict, **extra) -> dict:
-    ready = sorted((p for p in planes if p["ahead"] and not p["unsaved"]), key=map_steps.merge_rank)
+    ready = sorted(filter(map_steps.can_queue, planes), key=map_steps.merge_rank)
     return {
         "project": "Shop", "root": "/r", "target": "main", "base": "main", "remote": (0, 0), "main": None,
         "planes": list(planes), "queue": [p["name"] for p in ready], "tree": "", "refresh": None, "live": None, **extra,
@@ -173,6 +174,35 @@ class RowTests(unittest.TestCase):
             self.assertNotIn('""><', html)
 
 
+class MeasureTests(unittest.TestCase):
+    def test_breaks_only_where_a_browser_does(self) -> None:
+        for text, room, expected in (
+            ("aaaa aaaa", 32, 2), ("aaaa-aaaa", 40, 2), ("aa/ aaaa/aaaa", 70, 2), ("x" * 10, 1000, 1), ("", 100, 1),
+            ("fix-2", 1000, 1), ("one two", 1000, 1),
+        ):
+            self.assertEqual(map_text.line_count(text, 14, room), expected, text)
+        # A browser does not break before a digit, so the whole word moves down.
+        self.assertEqual(map_text.line_count("word word-22 word", 14, 80), 3)
+
+    def test_text_under_a_task_has_one_width_on_every_screen(self) -> None:
+        self.assertRegex(dashboard.CSS, r"\.side \.line\{max-width:(\d+)px\}")
+        wide = int(re.search(r"\.side \.line\{max-width:(\d+)px\}", dashboard.CSS)[1])
+        self.assertLessEqual(map_diagram.MESSAGE_ROOM, wide)
+        # It also fits beside the copy button at the drawing's narrowest.
+        self.assertLessEqual(wide, map_diagram.NARROWEST * 0.359375 - 2 - 13 - 92)
+        self.assertIn(f"min-width:{map_diagram.NARROWEST}px", dashboard.CSS)
+
+    def test_the_gap_under_a_message_is_snug(self) -> None:
+        planes = [plane("a", unsaved=1), plane("b", unsaved=1), plane("c", unsaved=1)]
+        data = project(*planes)
+        steps = map_steps.build_steps(data)
+        centres, _ = map_diagram.row_tops(planes, steps, "main", 110)
+        box = map_steps.map_box(steps, planes[0])
+        bottom = 23 + 10 + map_diagram.box_height(box.text, box.kind, 345) * map_diagram.SCALE
+        gap = (centres[1] - centres[0]) * map_diagram.SCALE - bottom - 23
+        self.assertTrue(39 <= gap <= 55, gap)
+
+
 class CopyTests(unittest.TestCase):
     def test_map_shows_only_what_can_be_done_now(self) -> None:
         data = project(plane("a"), plane("b", behind=1), plane("u", unsaved=1), plane("v", unsaved=2), plane("z", ahead=0, safe=True))
@@ -197,18 +227,26 @@ class CopyTests(unittest.TestCase):
         for data in (project(*planes), behind(*planes), behind(*planes, main=None)):
             steps = map_steps.build_steps(data)
             listed = texts(map_steps.step_list(steps))
+            short = {step.short.text: step.box.text for step in steps if step.short}
             for text in texts(map_diagram.diagram(data, steps)):
-                self.assertIn(text, listed)
+                self.assertIn(short.get(text, text), listed)
+            self.assertIn(COMMIT, short)
 
     def test_exact_text_survives(self) -> None:
         for text in ("one", "git a\ngit b", "  spaced 'quoted' <&> \"x\"", "a\n\nb"):
             self.assertEqual(texts(map_steps.copy_box(map_steps.Box("term", text, "x"))), [text])
 
-    def test_strips_never_name_a_chat(self) -> None:
+    def test_strips_never_guess_a_chat(self) -> None:
         html = dashboard.page(project(plane("a"), plane("z", ahead=0, safe=True)))
         self.assertEqual(set(re.findall(r'<span class="where">([^<]+)<', html)), {"Paste into that branch's chat", "Terminal"})
-        for gone in ("data-chat", "not linked", "MOCKUP"):
+        for gone in ("data-chat", "MOCKUP"):
             self.assertNotIn(gone, html)
+
+    def test_copies_point_at_the_first_one(self) -> None:
+        pair = [plane(n, unsaved=2, copies=[{"name": o, "folder": f"/w/{o}", "same": 2}]) for n, o in ("ab", "ba")]
+        html = map_diagram.diagram(project(*pair))
+        self.assertEqual(len(texts(html)), 1)
+        self.assertIn("2 files not committed. 2 match a. Use the message under a<", html)
 
     def test_copy_works_without_live_updates(self) -> None:
         html = dashboard.page(project(plane("a")))

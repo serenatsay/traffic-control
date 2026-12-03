@@ -1,3 +1,5 @@
+import hermetic  # noqa: F401  (must come first)
+
 import sys
 import threading
 import unittest

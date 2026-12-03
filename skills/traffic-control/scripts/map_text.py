@@ -38,15 +38,81 @@ def fit(text: str, size: float, room: float = 600) -> str:
     return text.rstrip() + "…"
 
 
+# Measured in the Mac's own font, rounded up.
+GROUPS = {
+    0.24: "ij",
+    0.245: "l",
+    0.25: "|",
+    0.26: "I",
+    0.275: " ",
+    0.285: "·",
+    0.29: "',.:;",
+    0.295: "/\\",
+    0.3: "!",
+    0.355: "ft",
+    0.375: "()[]{}",
+    0.38: "r",
+    0.455: "1",
+    0.465: "*-",
+    0.47: "\"",
+    0.49: "`",
+    0.505: "?s",
+    0.515: "x",
+    0.53: "Jz",
+    0.535: "_kvy",
+    0.545: "a",
+    0.55: "c",
+    0.56: "L",
+    0.565: "Fe",
+    0.575: "nu",
+    0.58: "7ho",
+    0.585: "E",
+    0.595: "2",
+    0.6: "gpq",
+    0.605: "bd",
+    0.61: "5",
+    0.62: "03#$+<=>^~",
+    0.625: "PT",
+    0.63: "689S",
+    0.635: "4",
+    0.645: "RY",
+    0.65: "BK",
+    0.655: "Z",
+    0.665: "AV",
+    0.67: "X",
+    0.705: "&C",
+    0.72: "D",
+    0.73: "U",
+    0.735: "HN",
+    0.74: "G",
+    0.765: "OQw",
+    0.86: "m",
+    0.865: "M",
+    0.91: "@",
+    0.915: "%",
+    0.96: "W",
+}
+LETTERS = {c: size for size, group in GROUPS.items() for c in group}
+
+
+def letter(c: str) -> float:
+    """How wide one letter is in a wrapped line."""
+    if c in LETTERS:
+        return LETTERS[c]
+    return 1.0 if c < "\u0250" else 1.1 if "\u2e80" <= c <= "\ud7a3" else 1.4
+
+
 def line_count(text: str, size: float, room: float) -> int:
-    """How many lines a browser needs at most, breaking at spaces, hyphens and slashes."""
+    """How many lines a browser needs at most, breaking at spaces, and at hyphens before letters."""
     count, used = 1, 0.0
-    for part in re.findall(r"[^\s/-]*[\s/-]?", text):
-        need = width(part, size)
-        if used + need > room and used:
+    for part in re.findall(r"[^\s-]*(?:-(?![^\W\d_])[^\s-]*)*[\s-]?", text):
+        widths = [size * letter(c) for c in part]
+        # A space at the end of a line hangs past it.
+        need, hang = sum(widths), widths[-1] if part.endswith(" ") else 0.0
+        if used + need - hang > room and used:
             count, used = count + 1, 0.0
-        # A part longer than a whole line is broken anywhere.
-        while need > room:
-            count, need = count + 1, need - room
+        # A part longer than a whole line is broken anywhere, so up to one letter is lost on each.
+        while need - hang > room:
+            count, need = count + 1, need - (room - max(widths))
         used += need
     return count

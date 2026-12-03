@@ -20,11 +20,18 @@ li.here>b:first-child{background:#ffe58a;border-radius:4px;box-shadow:0 0 0 4px 
 
 /* Map: words sit on the drawing, at places given as shares of it */
 .map{overflow-x:auto}
-.mapin{position:relative;min-width:880px}
+.mapin{position:relative;min-width:912px}
 .mapin>svg{display:block;width:100%;fill:var(--ink)}
 .name,.side,.main-words{position:absolute;overflow-wrap:anywhere}
 .name{width:20.3125%;transform:translateY(-50%);line-height:19px}
 .name b{display:block}
+.talk{display:flex;gap:6px;margin-top:3px;font-size:13px;line-height:17px}
+.talk>svg{flex:none;width:14px;height:14px;margin-top:2px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linejoin:round}
+.talk>span{min-width:0}
+.chat-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.chat-app{display:block;font-size:12px;color:#5d7287}
+.talk.none{color:#5d7287}
+.talk.none path{stroke-dasharray:3 3}
 .counts{display:block;margin-top:3px;font-size:12.5px;line-height:18px;color:#5d7287}
 .main-words{width:63.0208%}
 .main-words p{margin:0;font-size:13px;line-height:20px;color:#5d7287}
@@ -39,6 +46,7 @@ li.here>b:first-child{background:#ffe58a;border-radius:4px;box-shadow:0 0 0 4px 
 .say small{display:flex;gap:6px;font-size:12.5px;margin-top:3px}
 .how{flex:none;padding:6px 8px;font-size:13px;color:var(--ink);text-underline-offset:3px;text-decoration-color:#9aa9b8;border-radius:8px}
 .how:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
+.side .line{max-width:220px}
 .side .code{grid-row:3;align-self:start;margin:10px 0 0}
 
 /* Copy box */
@@ -47,11 +55,12 @@ li.here>b:first-child{background:#ffe58a;border-radius:4px;box-shadow:0 0 0 4px 
 .bar{display:flex;align-items:center;gap:8px;min-height:36px;padding:0 5px 0 12px;border-bottom:1px solid #e1e8ef;font-size:13px;color:var(--soft)}
 .bar span{white-space:nowrap}
 .where{margin-right:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.where b{color:var(--ink)}
 .body{position:relative}
 .code pre{margin:0;padding:11px 98px 12px 14px;background:none;border-radius:0}
 .chat pre{font:15px/1.5 var(--sans)}
 .term pre{font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
-.on-map pre{padding:9px 98px 10px 13px}
+.on-map pre{padding:9px 92px 10px 13px}
 .chat.on-map pre{font-size:14px}
 .line{display:block}
 .term .line{padding-left:3ch;text-indent:-3ch}

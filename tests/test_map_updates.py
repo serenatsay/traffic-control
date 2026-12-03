@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hermetic  # noqa: F401  (must come first)
 import json
 import re
 import sys
@@ -66,10 +67,15 @@ class StampTests(unittest.TestCase):
 
     def test_every_visible_change_changes_it(self) -> None:
         base = project(plane("a"), refresh=10, live=site())
+        match = {"label": "main on GitHub", "ref": "origin/main", "same": 3, "main": True}
         changes = [
             {**base, "planes": [plane("a", **extra)]}
             for extra in ({"ahead": 2}, {"behind": 1}, {"unsaved": 1}, {"uploaded": (1, 1)}, {"missing": True},
-                          {"summary": "New"}, {"folder": "/x"}, {"agent": "codex"}, {"overlaps": {"b": ["f"]}})
+                          {"summary": "New"}, {"folder": "/x"}, {"agent": "codex"}, {"overlaps": {"b": ["f"]}}, {"already_in_main": True},
+                          {"unsaved": 4}, {"unsaved": 4, "committed": match}, {"unsaved": 4, "committed": {**match, "same": 2}},
+                          {"unsaved": 4, "committed": {**match, "ref": "main"}},
+                          {"unsaved": 4, "copies": [{"name": "b", "folder": "/w/b", "same": 3}]},
+                          {"unsaved": 4, "copies": [{"name": "c", "folder": "/w/c", "same": 3}]})
         ]
         changes += [{**base, "live": live} for live in (None, site(sha="b" * 40), site(behind=1), site(failed=True), site(state="unverified", reason="r"))]
         changes += [{**base, **extra} for extra in ({"remote": (0, 1)}, {"remote": None}, {"tree": "* x"}, {"project": "P"}, {"refresh": 20})]

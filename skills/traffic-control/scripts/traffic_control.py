@@ -116,6 +116,29 @@ def save_registry(common: Path, data: dict[str, Any]) -> None:
     os.replace(temp_path, common / "traffic-control.json")
 
 
+def use_scripts() -> None:
+    """Make the other scripts importable, however this one was started."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+
+
+def link_current_chat(data: dict[str, Any], root: Path, task: dict[str, Any], agent: str | None) -> bool:
+    """Link the chat running this command, only if it is working in the task's own folder."""
+    use_scripts()
+    import chat_links
+
+    chat = chat_links.current_chat(os.environ, agent)
+    if chat is None or root != Path(task["folder"]).resolve() or task["branch"] == task["target"]:
+        return False
+    if git(root, "branch", "--show-current").stdout.strip() != task["branch"]:
+        return False
+    linked = chat_links.with_link(data, task["branch"], chat)
+    changed = linked["chats"] != data.get("chats")
+    data["chats"] = linked["chats"]  # The caller saves this registry.
+    return changed
+
+
 def slugify(title: str) -> str:
     ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode("ascii")
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
@@ -253,7 +276,7 @@ def start(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
                         agents.append(args.agent)
                     task["agent"] = args.agent
                     changed = True
-                if changed:
+                if link_current_chat(data, root, task, args.agent) or changed:
                     save_registry(common, data)
                 return {"action": "reused", **task_view(key, task, root)}
             raise TrafficError("This feature has multiple attempts. Use resume with its task ID.")
@@ -320,6 +343,7 @@ def start(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
             "handoff": "",
         }
         tasks[task_id] = task
+        link_current_chat(data, root, task, args.agent)
         save_registry(common, data)
         return {"action": action, **task_view(task_id, task, root)}
 
@@ -328,8 +352,11 @@ def resume(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]
     with locked_registry(common) as data:
         key, task = get_task(data, args.task)
         verify_task_folder(root, task)
+        linked = link_current_chat(data, root, task, args.agent)
         if task.get("state") == "merged":
             task["state"] = "open"
+            linked = True
+        if linked:
             save_registry(common, data)
         return {"action": "resumed", **task_view(key, task, root)}
 
@@ -347,8 +374,57 @@ def handoff(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any
     with locked_registry(common) as data:
         key, task = get_task(data, args.task)
         task["handoff"] = note
+        link_current_chat(data, root, task, args.agent)
         save_registry(common, data)
         return {"action": "handoff_saved", **task_view(key, task, root)}
+
+
+def link_target(data: dict[str, Any], root: Path, reference: str | None) -> tuple[str, str]:
+    """(branch, name to show) for the link command. Anything unclear is refused."""
+    branches = {tree["branch"].removeprefix("refs/heads/") for tree in worktrees(root) if tree.get("branch")}
+    if reference is None:
+        branch = title = git(root, "branch", "--show-current").stdout.strip()
+        if not branch:
+            raise TrafficError("This folder is not on a branch. Say which task or branch to link.")
+    else:
+        try:
+            _, task = get_task(data, reference)
+        except TrafficError:
+            if reference not in branches and any(t["title"].casefold() == reference.casefold() for t in data["tasks"].values()):
+                raise
+            task = None
+        found = {*([task["branch"]] if task else []), *([reference] if reference in branches else [])}
+        if not found:
+            exists = git_ok(root, "show-ref", "--verify", "--quiet", f"refs/heads/{reference}")
+            reason = f"Branch '{reference}' has no folder open." if exists else f"I could not find a task or branch called '{reference}'. Run status to see known tasks."
+            raise TrafficError(reason)
+        if len(found) > 1:
+            raise TrafficError(f"More than one branch matches '{reference}': {', '.join(sorted(found))}. Use a task ID or full branch name.")
+        branch = found.pop()
+        title = task["title"] if task else branch
+    _, target = choose_base(root, None)
+    if branch == target or any(t["branch"] == branch == t["target"] for t in data["tasks"].values()):
+        raise TrafficError(f"'{branch}' is the main branch, so chats are not linked to it. Say which task or branch to link.")
+    if branch not in branches:
+        raise TrafficError(f"'{title}' has no folder open on its branch '{branch}'. Inspect it before linking.")
+    return branch, title
+
+
+def link(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    use_scripts()
+    import chat_links
+
+    with locked_registry(common) as data:
+        branch, title = link_target(data, root, args.task)
+        chat = chat_links.current_chat(os.environ, args.agent)
+        if chat is None:
+            if chat_links.ambiguous(os.environ) and not args.agent:
+                raise TrafficError("I could not tell whether this is a Codex or Claude chat. Add --agent codex or --agent claude.")
+            raise TrafficError("I could not tell which chat this is. Run link from inside a Codex or Claude Code chat.")
+        linked = chat_links.with_link(data, branch, chat)
+        if linked != data:
+            save_registry(common, linked)
+    return {"action": "linked", "branch": branch, "title": title, "app": chat["app"]}
 
 
 def merge_preflight(root: Path, task: dict[str, Any]) -> dict[str, Any]:
@@ -799,16 +875,21 @@ def remote_heads(root: Path) -> dict[str, str] | None:
 def write_dashboard(
     root: Path, common: Path, refresh: int | None = None, live: dict[str, Any] | None = None, heads: dict[str, str] | None = None,
 ) -> Path:
-    scripts = str(Path(__file__).resolve().parent)
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
+    use_scripts()
+    import chat_links
+    import chat_names
     import dashboard
 
+    trees = worktrees(root)
     with locked_registry(common) as data:
         tasks = dict(data["tasks"])
+        branches = (tree["branch"].removeprefix("refs/heads/") for tree in trees if tree.get("branch"))
+        linked = {branch: found for branch in branches if (found := chat_links.links(data, branch))}
+    names = chat_names.lookup((chat["app"], chat["id"]) for found in linked.values() for chat in found)
+    chats = {branch: chat_names.named(found, names) for branch, found in linked.items()}
     _, target = choose_base(root, None)
     output = common / "traffic-control-dashboard.html"
-    snapshot = dashboard.collect(root, tasks, worktrees(root), target, heads)
+    snapshot = dashboard.collect(root, tasks, trees, target, heads, chats)
     snapshot["refresh"] = refresh
     snapshot["live"] = live
     dashboard.save(output, snapshot)
@@ -906,6 +987,9 @@ def render(result: dict[str, Any]) -> str:
         if result["action"] == "preview_stopped":
             return f"Preview for {result['title']} is stopped."
         return f"Preview for {result['title']}: {result['url']}\nWorktree: {result['folder']}"
+    if result["action"] == "linked":
+        app = {"codex": "Codex", "claude": "Claude"}[result["app"]]
+        return f'Linked this {app} chat to "{result["title"]}". Its name will show on the map.'
     lines = [f"{result['title']} — {result.get('state', 'open')}"]
     if result["action"] in {"created", "adopted", "reused", "resumed", "listed"}:
         lines.append(f"Folder: {result['folder']}")
@@ -948,11 +1032,17 @@ def parse_args() -> argparse.Namespace:
     resume_parser = sub.add_parser("resume", help="Find an existing feature workspace")
     resume_parser.add_argument("task", help="Feature name or task ID")
 
+    link_parser = sub.add_parser("link", help="Show this chat's name under a task or branch on the map")
+    link_parser.add_argument("task", nargs="?", help="Task name, task ID or branch (default: this folder's branch)")
+
     sub.add_parser("status", help="List known feature workspaces")
 
     handoff_parser = sub.add_parser("handoff", help="Save a short note for the next conversation")
     handoff_parser.add_argument("task", help="Feature name or task ID")
     handoff_parser.add_argument("--note", required=True, help="What is done and what remains")
+
+    for chat_parser in (resume_parser, handoff_parser, link_parser):
+        chat_parser.add_argument("--agent", choices=["codex", "claude", "other"], help="Which app this chat is in, if that is unclear")
 
     merge_parser = sub.add_parser("merge", help="Check or apply a local merge")
     merge_parser.add_argument("task", help="Feature name or task ID")
@@ -977,7 +1067,7 @@ def main() -> int:
     try:
         root = repo_root(args.repo.resolve())
         common = common_git_dir(root)
-        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "merge": merge, "preview": preview, "map": show_map}
+        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "link": link, "merge": merge, "preview": preview, "map": show_map}
         result = handlers[args.command](args, root, common)
     except TrafficError as exc:
         if args.json:

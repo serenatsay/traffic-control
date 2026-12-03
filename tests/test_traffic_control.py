@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hermetic  # noqa: F401  (must come first)
 import argparse
 import importlib.util
 import json

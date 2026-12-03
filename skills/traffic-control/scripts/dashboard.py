@@ -12,23 +12,48 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+import next_actions
 from map_assets import COPY_JS, CSS, LIVE_JS
 from map_diagram import checked_text, diagram, upload_note  # noqa: F401  (used through this module)
-from map_steps import build_steps, merge_rank, step_list
-from map_text import width  # noqa: F401
+from map_steps import build_steps, can_queue, merge_rank, queued, step_list
+from map_text import clean, width  # noqa: F401
 
 
-def run(path: Path, *args: str) -> str:
+def run(path: Path, *args: str, stdin: str | None = None) -> str:
     """Return Git output, or an empty string if Git cannot answer."""
     result = subprocess.run(
         ["git", "--no-optional-locks", "-c", "core.quotePath=false", "-C", str(path), *args],
-        capture_output=True, text=True, errors="replace", timeout=60, check=False,
+        input=stdin, capture_output=True, text=True, errors="replace", timeout=60, check=False,
     )
     return result.stdout.rstrip("\n") if result.returncode == 0 else ""
 
 
 def lines(path: Path, *args: str) -> list[str]:
     return [line for line in run(path, *args).splitlines() if line]
+
+
+def names(path: Path, *args: str) -> list[str]:
+    """File names exactly as they are, even with quotes or line breaks in them."""
+    return [name for name in run(path, *args, "-z").split("\0") if name]
+
+
+def name_choices(plane: dict, title: str) -> list[str]:
+    """Names to show for a task, shortest first."""
+    if plane["branch"] != "(no branch)":
+        return [clean(title), clean(f"{title} ({plane['branch']})")] if title else [clean(plane["branch"])]
+    parts = [part for part in Path(plane["folder"]).parts if part != "/"]
+    return [clean("/".join(parts[-size:])) for size in range(1, len(parts) + 1)] or ["/"]
+
+
+def unique_names(choices: list[list[str]]) -> list[str]:
+    """The shortest names that tell every task apart."""
+    picked = [0] * len(choices)
+    while True:
+        found = [options[at] for options, at in zip(choices, picked)]
+        longer = [at + 1 if found.count(name) > 1 and at + 1 < len(options) else at for options, at, name in zip(choices, picked, found)]
+        if longer == picked:
+            return found
+        picked = longer
 
 
 def uploaded(root: Path, head: str, target: str, heads: dict[str, str], branch: str) -> tuple[int, int] | None:
@@ -48,7 +73,10 @@ def uploaded(root: Path, head: str, target: str, heads: dict[str, str], branch: 
     return (int(total) - int(left), int(total)) if total and left else None
 
 
-def collect(root: Path, tasks: dict, trees: list[dict], target: str, heads: dict[str, str] | None = None) -> dict:
+def collect(
+    root: Path, tasks: dict, trees: list[dict], target: str, heads: dict[str, str] | None = None,
+    chats: dict[str, list[dict]] | None = None,
+) -> dict:
     by_branch = {task["branch"]: task for task in tasks.values()}
     remote = run(root, "rev-list", "--left-right", "--count", f"origin/{target}...{target}").split()
     # A local main that is only behind would count GitHub's commits as each task's own.
@@ -61,14 +89,17 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str, heads: dict
         if "bare" in tree:
             continue
         exists = folder.is_dir()
-        unsaved = set()
+        unsaved, deleted = set(), set()
         if exists:
-            unsaved.update(lines(folder, "diff", "--name-only", "HEAD"))
-            unsaved.update(lines(folder, "ls-files", "--others", "--exclude-standard"))
+            unsaved.update(names(folder, "diff", "--name-only", "HEAD"))
+            unsaved.update(names(folder, "ls-files", "--others", "--exclude-standard"))
+            deleted.update(names(folder, "diff", "--name-only", "--diff-filter=D", "HEAD"))
         head = tree.get("HEAD", "")
         counts = run(root, "rev-list", "--left-right", "--count", f"{base}...{head}").split()
         behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (None, None)
-        committed = set(lines(root, "diff", "--name-only", f"{base}...{head}"))
+        committed = set(names(root, "diff", "--name-only", f"{base}...{head}"))
+        # "-" marks a commit whose same change is already in base under another commit.
+        cherry = lines(root, "cherry", base, head) if ahead else []
         task = by_branch.get(branch, {})
         summary = task.get("handoff") or "; ".join(
             lines(root, "log", "--no-merges", "--format=%s", "-2", f"{base}..{head}")
@@ -81,17 +112,23 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str, heads: dict
         on_github = len(remote) == 2 and bool(run(root, "branch", "-r", "--list", f"origin/{target}", "--contains", head))
         safe = exists and tree is not trees[0] and branch != target and not unsaved and worked and on_github
         planes.append({
-            "name": task.get("title") or branch or "detached",
             "branch": branch or "(no branch)",
             "folder": str(folder),
             "agent": ", ".join(task.get("agents", [])) or "not tracked",
             "ahead": ahead, "behind": behind, "missing": not exists,
+            "chats": (chats or {}).get(branch, []),
+            "head": head, "pending": unsaved, "deleted": deleted,
+            "already_in_main": bool(cherry) and all(line.startswith("- ") for line in cherry),
             "unsaved": len(unsaved), "files": sorted(committed | unsaved),
             "is_main": branch == target,
             "uploaded": uploaded(root, head, target, heads or {}, branch) if branch and branch != target else None,
             "summary": " ".join(summary.split()), "safe": safe,
         })
     flying = [p for p in planes if not p["is_main"]]
+    choices = [name_choices(p, by_branch.get(p["branch"], {}).get("title") or "") for p in flying]
+    flying = [{**plane, "name": name} for plane, name in zip(flying, unique_names(choices))]
+    next_actions.mark_copies(flying)
+    next_actions.mark_committed(flying, root, target, run)
     for plane in flying:
         plane["overlaps"] = {
             other["name"]: shared
@@ -99,7 +136,7 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str, heads: dict
             if other is not plane and (shared := sorted(set(plane["files"]) & set(other["files"])))
         }
     # Suggested order: committed and saved work only, least overlap and smallest first.
-    queue = sorted((p for p in flying if p["ahead"] and not p["unsaved"]), key=merge_rank)
+    queue = sorted(filter(can_queue, flying), key=merge_rank)
     return {
         "base": base,
         "root": trees[0]["worktree"],
@@ -121,16 +158,19 @@ def next_step(data: dict) -> str:
         return f"Update your Mac's {target} with the newest changes from GitHub"
     if main and main["unsaved"]:
         return f"Commit or set aside the changed files in your {target} folder"
-    if data["queue"]:
-        first = data["queue"][0]
-        if any(p["name"] == first and p["behind"] for p in data["planes"]):
-            return f'Bring the newest {target} into "{first}", test it, then add it to {target}'
-        return f'Test "{first}", then add it to {target}'
-    unsaved = next((p for p in data["planes"] if p["unsaved"]), None)
+    first = next(iter(queued(data)), None)
+    if first:
+        if first["behind"]:
+            return f'Bring the newest {target} into "{first["name"]}", test it, then add it to {target}'
+        return f'Test "{first["name"]}", then add it to {target}'
+    unsaved = next_actions.unsaved_headline(data["planes"])
     if unsaved:
-        return f'Commit the work in "{unsaved["name"]}"'
+        return unsaved
     if remote and remote[1]:
         return f"Push {target} to GitHub"
+    copied = next(iter(next_actions.copied_commits(data["planes"])), None)
+    if copied:
+        return f'Ask the chat for "{clean(copied["name"])}" to confirm nothing is left to add'
     return "Nothing waiting. Start something new"
 
 
@@ -138,6 +178,7 @@ COMMANDS = [
     ('start "Name"', "Start a task in its own folder"),
     ('start "Name" --parallel', "Try the same task a second way"),
     ('resume "Name"', "Pick up a task again"),
+    ('link "Name"', "Show this chat's name on the map"),
     ("status", "List your tasks"),
     ('handoff "Name" --note "..."', "Save a note for the next chat"),
     ('preview "Name"', "Try the task in your browser (--stop to end)"),
@@ -157,8 +198,8 @@ def command_list() -> str:
 
 KEY = (
     "<p><b>Key:</b> \u2460 numbers = suggested order for adding to main (\u2013 = nothing to add yet) &nbsp; \u2705 ready to test"
-    " &nbsp; \U0001f504 needs newer changes from main &nbsp; \u26a0\ufe0f edits the same files as another task"
-    " &nbsp; \u270f\ufe0f not committed yet &nbsp; \U0001f4a4 no new work &nbsp; \U0001f9f9 safe to delete"
+    " &nbsp; \U0001f504 needs newer changes from main &nbsp; \u26a0\ufe0f edits the same files as another task, or may be a copy of other work"
+    " &nbsp; \u270f\ufe0f not committed yet &nbsp; \U0001f4a4 no new work, or already in main as a separate copy &nbsp; \u2754 could not be checked &nbsp; \U0001f9f9 safe to delete"
     " &nbsp; \u2601\ufe0f uploaded to GitHub</p>"
     "<p>A <b>commit</b> is a saved checkpoint. <b>new</b> = checkpoints only this task has."
     " <b>missing from main</b> = checkpoints on main this task doesn't have yet.</p>"

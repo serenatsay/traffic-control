@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hermetic  # noqa: F401  (must come first)
 import re
 import sys
 import unittest
@@ -73,8 +74,8 @@ class LiveRowTest(unittest.TestCase):
     def test_same_commit_matches_mockup(self) -> None:
         row = self.check(GREEN, [
             "Live: 213a576 “Merge latest main into warehouse order search”",
-            "Verified Dec 3, 08:43. Same commit as main on GitHub. dunwell-inventory.pages.dev",
-        ], subject="Merge latest main into warehouse order search", url="dunwell-inventory.pages.dev")
+            "Verified Dec 3, 08:43. Same commit as main on GitHub. example-inventory.pages.dev",
+        ], subject="Merge latest main into warehouse order search", url="example-inventory.pages.dev")
         self.assertIn('<path d="M190 -30H330"', row)
         self.assertIn('x="340" y="-34" font-size="14" font-weight="700"', row)
         self.assertIn('x="340" y="-14" font-size="13" style="fill:#5d7287"', row)
