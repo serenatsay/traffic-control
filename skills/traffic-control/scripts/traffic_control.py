@@ -743,7 +743,7 @@ def preview(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any
         raise TrafficError(f"The preview server did not become ready. Its log is at {log_path}.")
 
 
-def show_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+def write_dashboard(root: Path, common: Path, refresh: int | None = None) -> Path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import dashboard
 
@@ -751,7 +751,46 @@ def show_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[s
         tasks = dict(data["tasks"])
     _, target = choose_base(root, None)
     output = common / "traffic-control-dashboard.html"
-    output.write_text(dashboard.page(dashboard.collect(root, tasks, worktrees(root), target)), encoding="utf-8")
+    snapshot = dashboard.collect(root, tasks, worktrees(root), target)
+    snapshot["refresh"] = refresh
+    # Replace in one step so a reloading browser never reads half a page.
+    temp = output.with_suffix(".tmp")
+    temp.write_text(dashboard.page(snapshot), encoding="utf-8")
+    os.replace(temp, output)
+    return output
+
+
+def watch_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    """Rebuild the page until Ctrl+C. Fetching updates origin refs, never working files."""
+    if args.interval < 10:
+        raise TrafficError("Use an interval of at least 10 seconds.")
+    opened = False
+    try:
+        while True:
+            try:
+                if git_ok(root, "remote", "get-url", "origin") and git(root, "fetch", "--quiet", "origin", check=False).returncode:
+                    print("Could not reach origin; showing the last fetched state.", file=sys.stderr, flush=True)
+                output = write_dashboard(root, common, args.interval)
+                if not opened:
+                    print(f"Watching. Dashboard: {output}\nPress Ctrl+C to stop.", file=sys.stderr, flush=True)
+                    if args.open:
+                        import webbrowser
+
+                        webbrowser.open(output.as_uri())
+                    opened = True
+            except (TrafficError, OSError, subprocess.TimeoutExpired) as exc:
+                if not opened:
+                    raise
+                print(f"Update failed, will try again: {exc}", file=sys.stderr, flush=True)
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return {"action": "dashboard", "path": str(common / "traffic-control-dashboard.html")}
+
+
+def show_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    if args.watch:
+        return watch_dashboard(args, root, common)
+    output = write_dashboard(root, common)
     if args.open:
         import webbrowser
 
@@ -829,6 +868,8 @@ def parse_args() -> argparse.Namespace:
     preview_mode.add_argument("--stop", action="store_true", help="Stop this task's preview")
     dashboard_parser = sub.add_parser("dashboard", help="Make a one-page picture of this project's worktrees")
     dashboard_parser.add_argument("--open", action="store_true", help="Open it in your browser")
+    dashboard_parser.add_argument("--watch", action="store_true", help="Keep rebuilding until Ctrl+C")
+    dashboard_parser.add_argument("--interval", type=int, default=60, help="Seconds between updates when watching")
     return parser.parse_args()
 
 

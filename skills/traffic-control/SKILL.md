@@ -26,7 +26,7 @@ When the user asks to test a task in the browser, run `preview "<task name or ID
 
 ## Dashboard
 
-When the user asks to see their tasks, branches, overlaps or git tree, run `dashboard --open` with the bundled helper and give them the saved file path. It is a read-only snapshot of one project and does not fetch. It cannot see chat conversations.
+When the user asks to see their tasks, branches, overlaps or git tree, run `dashboard --open` with the bundled helper and give them the saved file path. It is a read-only snapshot of one project and does not fetch. For automatic updates, `dashboard --watch --open` fetches origin and rebuilds every 60 seconds until stopped (`--interval` changes this). It runs until interrupted, so give the user the full command to run in their own terminal rather than running it in the conversation. It cannot see chat conversations.
 
 ## Merge
 

@@ -140,6 +140,23 @@ class TrafficControlTests(GitFixture):
         html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
         self.assertEqual(html.count("Safe to clean up: its"), 1)
 
+    def test_dashboard_watch_rewrites_a_self_reloading_page_until_interrupted(self) -> None:
+        process = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo), "dashboard", "--watch", "--interval", "10"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        page = self.repo / ".git" / "traffic-control-dashboard.html"
+        deadline = time.monotonic() + 15
+        while not page.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        time.sleep(0.5)
+        process.send_signal(signal.SIGINT)
+        out, err = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0, err)
+        self.assertIn("location.reload", page.read_text(encoding="utf-8"))
+        self.cli(self.repo, "dashboard")
+        self.assertNotIn("location.reload", page.read_text(encoding="utf-8"))
+
     def test_start_reuses_feature_across_conversations(self) -> None:
         first = self.cli(self.repo, "start", "Grammar quiz", "--agent", "codex")
         self.assertEqual(first["action"], "created")

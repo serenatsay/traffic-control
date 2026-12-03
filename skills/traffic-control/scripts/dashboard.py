@@ -275,6 +275,7 @@ COMMANDS = [
     ('merge "Name"', "Check whether a task is ready to merge"),
     ('merge "Name" --apply', "Merge into local main (does not push)"),
     ("dashboard", "Refresh this picture"),
+    ("dashboard --watch", "Keep it updating until stopped"),
 ]
 
 
@@ -283,6 +284,28 @@ def command_list() -> str:
     skill = escape(Path(__file__).resolve().parents[1].name)
     rows = "".join(f"<tr><td><code>/{skill} {escape(c)}</code></td><td>{escape(d)}</td></tr>" for c, d in COMMANDS)
     return f"<details open><summary>Commands</summary><p>In Codex, type $ instead of /.</p><table>{rows}</table></details>"
+
+
+def live_script(seconds: int | None) -> str:
+    """Reload a watched page, keeping scroll position and open sections."""
+    if not seconds:
+        return ""
+    built = int(datetime.now().timestamp() * 1000)
+    return f"""<script>
+(() => {{
+  const key = 'tc:' + location.pathname, sections = [...document.querySelectorAll('details')];
+  const note = document.getElementById('live');
+  try {{
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved) {{ sections.forEach((s, i) => s.open = saved.open[i] ?? s.open); scrollTo(0, saved.y); }}
+  }} catch (e) {{}}
+  if (Date.now() - {built} > {seconds * 3000}) note.textContent = 'Not updating: watch mode seems to have stopped.';
+  setTimeout(() => {{
+    try {{ sessionStorage.setItem(key, JSON.stringify({{ y: scrollY, open: sections.map(s => s.open) }})); }} catch (e) {{}}
+    location.reload();
+  }}, {seconds * 1000});
+}})();
+</script>"""
 
 
 def page(data: dict) -> str:
@@ -310,7 +333,7 @@ main{{max-width:1000px;margin:auto;padding:24px}}
 summary{{cursor:pointer;font-weight:700}} td{{padding:4px 14px 4px 0;vertical-align:top}} pre{{overflow:auto;background:#eef2f7;padding:8px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}} li{{margin-bottom:12px}} code{{font-size:12px;overflow-wrap:anywhere}}
 </style><main>
 <h1>{escape(data['project'])}</h1>
-<p>Snapshot taken {datetime.now():%b %d, %H:%M}. Run dashboard again to refresh.</p>
+<p>Snapshot taken {datetime.now():%b %d, %H:%M}. <span id="live">{f"Watching: updates about every {data['refresh']} seconds." if data.get("refresh") else "Run dashboard again to refresh."}</span></p>
 <div class="next">NEXT: {escape(next_step(data))}</div>
 <p><b>Key:</b> \u2460 numbers = suggested merge order (\u2013 = not ready) &nbsp; \u2705 up to date, no shared files &nbsp; \U0001f504 behind: merge main into it first &nbsp; \u26a0\ufe0f shares files &nbsp; \u270f\ufe0f commit first &nbsp; \U0001f4a4 nothing new &nbsp; \U0001f9f9 safe to clean up (removing a worktree also deletes ignored files such as .env)</p>
 <p><b>new</b> = commits only on that branch (ahead). <b>missing from main</b> = commits on main that the branch lacks (behind).</p>
@@ -320,4 +343,4 @@ summary{{cursor:pointer;font-weight:700}} td{{padding:4px 14px 4px 0;vertical-al
 <details><summary>Shared files</summary><ul>{shared or '<li>None found.</li>'}</ul></details>
 <details><summary>Folders and branches</summary><ul>{folders}</ul></details>
 <details><summary>Full git tree</summary><pre>{escape(data['tree'])}</pre></details>
-</main></html>"""
+</main>{live_script(data.get("refresh"))}</html>"""
