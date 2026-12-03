@@ -1,6 +1,6 @@
 ---
 name: traffic-control
-description: Start, resume, preview, hand off, and merge coding tasks across Codex and Claude Code using named Git worktrees. Use when a user wants a separate coding conversation, a local test link, or wants to land its changes.
+description: Work on several coding tasks at once without them overwriting each other. Gives each task its own copy of the project, even across several chats, shows what is in progress, generates previews, and helps you combine finished work. Great for managing multiple chats across Codex and Claude Code to start, continue, preview, check on, or merge tasks.
 ---
 
 # Traffic Control
