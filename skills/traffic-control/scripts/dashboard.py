@@ -10,18 +10,26 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+import next_actions
+from next_actions import clean
 
-def run(path: Path, *args: str) -> str:
+
+def run(path: Path, *args: str, stdin: str | None = None) -> str:
     """Return Git output, or an empty string if Git cannot answer."""
     result = subprocess.run(
         ["git", "--no-optional-locks", "-c", "core.quotePath=false", "-C", str(path), *args],
-        capture_output=True, text=True, errors="replace", timeout=60, check=False,
+        input=stdin, capture_output=True, text=True, errors="replace", timeout=60, check=False,
     )
     return result.stdout.rstrip("\n") if result.returncode == 0 else ""
 
 
 def lines(path: Path, *args: str) -> list[str]:
     return [line for line in run(path, *args).splitlines() if line]
+
+
+def names(path: Path, *args: str) -> list[str]:
+    """File names exactly as they are, even with quotes or line breaks in them."""
+    return [name for name in run(path, *args, "-z").split("\0") if name]
 
 
 def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
@@ -37,14 +45,17 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
         if "bare" in tree:
             continue
         exists = folder.is_dir()
-        unsaved = set()
+        unsaved, deleted = set(), set()
         if exists:
-            unsaved.update(lines(folder, "diff", "--name-only", "HEAD"))
-            unsaved.update(lines(folder, "ls-files", "--others", "--exclude-standard"))
+            unsaved.update(names(folder, "diff", "--name-only", "HEAD"))
+            unsaved.update(names(folder, "ls-files", "--others", "--exclude-standard"))
+            deleted.update(names(folder, "diff", "--name-only", "--diff-filter=D", "HEAD"))
         head = tree.get("HEAD", "")
         counts = run(root, "rev-list", "--left-right", "--count", f"{base}...{head}").split()
         behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (None, None)
-        committed = set(lines(root, "diff", "--name-only", f"{base}...{head}"))
+        committed = set(names(root, "diff", "--name-only", f"{base}...{head}"))
+        # "-" marks a commit whose same change is already in base under another commit.
+        cherry = lines(root, "cherry", base, head) if ahead else []
         task = by_branch.get(branch, {})
         summary = task.get("handoff") or "; ".join(
             lines(root, "log", "--no-merges", "--format=%s", "-2", f"{base}..{head}")
@@ -62,11 +73,15 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
             "folder": str(folder),
             "agent": ", ".join(task.get("agents", [])) or "not tracked",
             "ahead": ahead, "behind": behind, "missing": not exists,
+            "head": head, "pending": unsaved, "deleted": deleted,
+            "already_in_main": bool(cherry) and all(line.startswith("- ") for line in cherry),
             "unsaved": len(unsaved), "files": sorted(committed | unsaved),
             "is_main": branch == target,
             "summary": " ".join(summary.split()), "safe": safe,
         })
     flying = [p for p in planes if not p["is_main"]]
+    next_actions.mark_copies(flying)
+    next_actions.mark_committed(flying, root, target, run)
     for plane in flying:
         plane["overlaps"] = {
             other["name"]: shared
@@ -75,7 +90,7 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
         }
     # Suggested order: committed and saved work only, least overlap and smallest first.
     queue = sorted(
-        (p for p in flying if p["ahead"] and not p["unsaved"]),
+        (p for p in flying if p["ahead"] and not p["unsaved"] and not p["already_in_main"] and not p["missing"]),
         key=lambda p: (bool(p["behind"]), len(p["overlaps"]), len(p["files"]), p["name"]),
     )
     return {
@@ -110,9 +125,13 @@ def status(plane: dict) -> tuple[str, str, str]:
     if plane["missing"]:
         return "#8a8f98", "\u2754", "Its folder is missing"
     if plane["unsaved"]:
-        return "#e09a00", "\u270f\ufe0f", f"{plane['unsaved']} file(s) not committed yet"
+        return "#e09a00", "\u270f\ufe0f", f"{next_actions.count(plane['unsaved'])} not committed yet" + (" (may be a copy)" if plane.get("copies") or plane.get("committed") else "")
     if plane["safe"]:
         return "#0f8a8a", "\U0001f9f9", "Safe to delete: this work is already on GitHub"
+    if plane.get("already_in_main"):
+        return "#5b7cfa", "\U0001f4a4", f"Its commits are {next_actions.ON_MAIN}"
+    if plane["ahead"] is None:
+        return "#8a8f98", "\u2754", "Could not compare it with main"
     if not plane["ahead"]:
         return "#5b7cfa", "\U0001f4a4", "No new work to add"
     if plane["behind"]:
@@ -127,6 +146,8 @@ def status(plane: dict) -> tuple[str, str, str]:
 
 def next_step(data: dict) -> str:
     target, remote, main = data["target"], data["remote"], data["main"]
+    if remote and remote[0] and remote[1]:
+        return f"Sort out {target}: your Mac and GitHub each have changes the other doesn't"
     if remote and remote[0]:
         return f"Update your Mac's {target} with the newest changes from GitHub"
     if main and main["unsaved"]:
@@ -136,11 +157,14 @@ def next_step(data: dict) -> str:
         if any(p["name"] == first and p["behind"] for p in data["planes"]):
             return f'Bring the newest {target} into "{first}", test it, then add it to {target}'
         return f'Test "{first}", then add it to {target}'
-    unsaved = next((p for p in data["planes"] if p["unsaved"]), None)
+    unsaved = next_actions.unsaved_headline(data["planes"])
     if unsaved:
-        return f'Commit the work in "{unsaved["name"]}"'
+        return unsaved
     if remote and remote[1]:
         return f"Push {target} to GitHub"
+    copied = next((p for p in data["planes"] if p.get("already_in_main") and not p["safe"]), None)
+    if copied:
+        return f'Ask the chat for "{clean(copied["name"])}" to confirm nothing is left to add'
     return "Nothing waiting. Start something new"
 
 
@@ -157,11 +181,6 @@ def wrap(x: int, y: int, value: str, width: int, extra: str = "") -> str:
 
 def dot(x: int, y: int, colour: str) -> str:
     return f'<circle cx="{x}" cy="{y}" r="8" fill="#fff" stroke="{colour}" stroke-width="5"/>'
-
-
-def clean(text: str | None) -> str:
-    """One line, with no hidden or direction-changing characters."""
-    return " ".join("".join(c if c.isprintable() else " " for c in text or "").split())
 
 
 def width(text: str, size: int) -> float:
@@ -181,6 +200,40 @@ def fit(text: str, size: int, room: float = 600) -> str:
     while text and width(text + "\u2026", size) > room:
         text = text[:-1]
     return text.rstrip() + "\u2026"
+
+
+def pill_rows(text: str, size: int, limit: int, room: float = 295) -> list[str]:
+    """Wrap by measured width, splitting long words, and shorten past the limit."""
+    rows, row = [], ""
+    for word in clean(text).split():
+        if width(f"{row} {word}".strip(), size) <= room:
+            row = f"{row} {word}".strip()
+            continue
+        if row:
+            rows.append(row)
+        row = ""
+        for letter in word:
+            if width(row + letter, size) > room:
+                rows.append(row)
+                row = ""
+            row += letter
+    rows.append(row)
+    return rows if len(rows) <= limit else [*rows[:limit - 1], fit(f"{rows[limit - 1]}\u2026", size, room)]
+
+
+def pill(plane: dict, y: int, target: str) -> str:
+    """Status and action. At most 142 tall, so it ends before the next row's pill."""
+    colour, icon, sentence = status(plane)
+    facts = pill_rows(sentence, 14, 3)
+    todo = pill_rows(next_actions.advice(plane, target), 14, 4)
+    box = 17 * (len(facts) + len(todo)) + 23
+    top = y - min(box // 2, 40)
+    first = top + 25
+    spans = "".join(f'<tspan x="645" y="{first + 17 * i}">{escape(row)}</tspan>' for i, row in enumerate([*facts, *todo]))
+    return (
+        f'<rect x="605" y="{top}" width="345" height="{box}" rx="20" fill="{colour}" fill-opacity=".13"/>'
+        f'<text x="620" y="{first}" font-size="14">{icon}</text><text font-size="14">{spans}</text>'
+    )
 
 
 def compare_live(live: dict, target: str) -> tuple[str, list[str]]:
@@ -274,7 +327,7 @@ def diagram(data: dict) -> str:
         y = 180 + 150 * index
         out.append(f'<path d="M230 110V{y - 24}q0 24 24 24H380" fill="none" stroke="{colour}" stroke-width="6" stroke-linecap="round"/>')
     for index, plane in enumerate(planes):
-        colour, icon, sentence = status(plane)
+        colour, _, _ = status(plane)
         y = 180 + 150 * index
         for step in range(min(plane["ahead"] or 0, 4)):
             out.append(dot(290 + 30 * step, y, colour))
@@ -285,12 +338,8 @@ def diagram(data: dict) -> str:
         number = order.get(plane["name"])
         out.append(f'<circle cx="160" cy="{y}" r="17" fill="{colour if number else "#dbe3ec"}"/>')
         text(160, y + 6, str(number or "\u2013"), f'text-anchor="middle" font-weight="700" style="fill:{"#fff" if number else "#5d7287"}"')
-        text(400, top + 18 * name_rows + 4, f'{plane["ahead"]} new \u00b7 missing {plane["behind"]} from main', 'font-size="13" fill="#5d7287"')
-        rows = len(textwrap.wrap(sentence, 38)) or 1
-        box = max(48, 18 * rows + 24)
-        out.append(f'<rect x="605" y="{y - box // 2}" width="345" height="{box}" rx="20" fill="{colour}" fill-opacity=".13"/>')
-        text(620, y + 5 - 9 * (rows - 1), icon, 'font-size="14"')
-        out.append(wrap(645, y + 5 - 9 * (rows - 1), sentence, 38, 'font-size="14"'))
+        text(400, top + 18 * name_rows + 4, f'{plane["ahead"]} new \u00b7 missing {plane["behind"]} from main' if plane["ahead"] is not None else "commits not counted", 'font-size="13" fill="#5d7287"')
+        out.append(pill(plane, y, target))
         # Stay inside the name column: same width as the branch title, below the counts.
         about = textwrap.wrap(plane["summary"], 28, max_lines=4, placeholder="\u2026")
         spans = "".join(
@@ -341,9 +390,7 @@ def instructions(data: dict) -> str:
             text += f"<p>Another task edits these files too, so check them carefully: {escape(', '.join(files[:3]))}{more}.</p>"
         text += f"<p>When the tests pass, add it to {escape(target)} (merge) and send it to GitHub (push). If you use pull requests, merge on GitHub, then get the newest {escape(target)} onto your Mac.</p>"
         steps.append(text)
-    for plane in data["planes"]:
-        if plane["unsaved"]:
-            steps.append(f"<b>{escape(plane['name'])}</b> has changes that are not committed.{say('Show me the uncommitted changes, then commit the ones that belong to this task.')}")
+    steps.extend(next_actions.steps(data))
     for plane in data["planes"]:
         if plane["safe"]:
             commands = f"git -C {project} worktree remove {shlex.quote(plane['folder'])}\ngit -C {project} branch -d {shlex.quote(plane['branch'])}"

@@ -15,8 +15,8 @@ sys.path.insert(0, str(SCRIPTS))
 
 import dashboard  # noqa: E402
 
-# diagram(project()) from before the live row existed.
-BEFORE = "979d5bafb39b22a5335ba3dc2678493c7718eeb02fef7f3e984a92d5d86a0391"
+# diagram(project()) without a live row. Update only when the rest of the map changes on purpose.
+BEFORE = "2e234896b0e141861a186779a148b5379b0e9b4ecdd8523fa7b2eaa60d3e24fd"
 SHA, PENDING = "213a576" + "a" * 33, "abc1234" + "b" * 33
 GREEN, AMBER, BLUE, GREY = "#2a9d6f", "#e09a00", "#5b7cfa", "#8a8f98"
 
