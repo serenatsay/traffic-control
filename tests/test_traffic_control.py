@@ -120,8 +120,21 @@ class TrafficControlTests(GitFixture):
         task = self.cli(self.repo, "start", "Grammar quiz")
         self.commit(Path(task["folder"]), "quiz.txt", "quiz\n", "Quiz")
         html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
-        self.assertIn("1 ahead, 0 behind", html)
+        self.assertIn("1 new \u00b7 missing 0 from main", html)
         self.assertIn("compare with GitHub", html)
+
+    def test_dashboard_summarises_and_only_offers_cleanup_for_pushed_work(self) -> None:
+        self.add_origin()
+        done = Path(self.cli(self.repo, "start", "Done task")["folder"])
+        self.cli(self.repo, "start", "Fresh task")
+        self.commit(done, "done.txt", "done\n", "Add the done screen")
+        html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
+        self.assertIn("Add the done screen", html)
+        self.assertNotIn("Safe to clean up: its", html)
+        self.cli(self.repo, "merge", "Done task", "--apply")
+        self.git(self.repo, "push", "origin", "main")
+        html = Path(self.cli(self.repo, "dashboard")["path"]).read_text(encoding="utf-8")
+        self.assertEqual(html.count("Safe to clean up: its"), 1)
 
     def test_start_reuses_feature_across_conversations(self) -> None:
         first = self.cli(self.repo, "start", "Grammar quiz", "--agent", "codex")

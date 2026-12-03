@@ -45,6 +45,16 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
         behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (None, None)
         committed = set(lines(root, "diff", "--name-only", f"{base}...{head}"))
         task = by_branch.get(branch, {})
+        summary = task.get("handoff") or "; ".join(
+            lines(root, "log", "--no-merges", "--format=%s", "-2", f"{base}..{head}")
+        ) or "No new commits"
+        # Safe only if the branch really had its own commits (a new, empty branch did
+        # not), GitHub's main holds all of them, and nothing is waiting in the folder.
+        worked = any(
+            entry.startswith("commit") for entry in lines(root, "reflog", "show", "--format=%gs", f"refs/heads/{branch}")
+        ) if branch else False
+        on_github = len(remote) == 2 and bool(run(root, "branch", "-r", "--list", f"origin/{target}", "--contains", head))
+        safe = exists and tree is not trees[0] and branch != target and not unsaved and worked and on_github
         planes.append({
             "name": task.get("title") or branch or "detached",
             "branch": branch or "(no branch)",
@@ -53,6 +63,7 @@ def collect(root: Path, tasks: dict, trees: list[dict], target: str) -> dict:
             "ahead": ahead, "behind": behind, "missing": not exists,
             "unsaved": len(unsaved), "files": sorted(committed | unsaved),
             "is_main": branch == target,
+            "summary": " ".join(summary.split()), "safe": safe,
         })
     flying = [p for p in planes if not p["is_main"]]
     for plane in flying:
@@ -98,6 +109,8 @@ def status(plane: dict) -> tuple[str, str, str]:
         return "#8a8f98", "\u2754", "Folder is missing"
     if plane["unsaved"]:
         return "#e09a00", "\u270f\ufe0f", f"{plane['unsaved']} unsaved file(s): commit first"
+    if plane["safe"]:
+        return "#0f8a8a", "\U0001f9f9", "Safe to clean up: its commits are on GitHub"
     if not plane["ahead"]:
         return "#5b7cfa", "\U0001f4a4", "Nothing new to merge"
     if plane["behind"]:
@@ -148,7 +161,7 @@ def diagram(data: dict) -> str:
     target = data["target"]
     order = {name: number for number, name in enumerate(data["queue"], 1)}
     planes = sorted(data["planes"], key=lambda p: order.get(p["name"], len(order) + 1))
-    height = 190 + 116 * len(planes)
+    height = 190 + 150 * len(planes)
     navy, grey = "#17324d", "#9aa9b8"
     out = [f'<svg viewBox="0 0 960 {height}" role="img" aria-label="Branch map">']
 
@@ -169,11 +182,11 @@ def diagram(data: dict) -> str:
     for index in reversed(range(len(planes))):
         plane = planes[index]
         colour, _, _ = status(plane)
-        y = 180 + 116 * index
+        y = 180 + 150 * index
         out.append(f'<path d="M230 110V{y - 24}q0 24 24 24H380" fill="none" stroke="{colour}" stroke-width="6" stroke-linecap="round"/>')
     for index, plane in enumerate(planes):
         colour, icon, sentence = status(plane)
-        y = 180 + 116 * index
+        y = 180 + 150 * index
         for step in range(min(plane["ahead"] or 0, 4)):
             out.append(dot(290 + 30 * step, y, colour))
         out.append(f'<g><title>{escape(plane["name"])}: {escape(plane["folder"])}</title>')
@@ -189,6 +202,8 @@ def diagram(data: dict) -> str:
         out.append(f'<rect x="605" y="{y - box // 2}" width="345" height="{box}" rx="20" fill="{colour}" fill-opacity=".13"/>')
         text(620, y + 5 - 9 * (rows - 1), icon, 'font-size="14"')
         out.append(wrap(645, y + 5 - 9 * (rows - 1), sentence, 38, 'font-size="14"'))
+        about = textwrap.wrap(plane["summary"], 72, max_lines=2, placeholder="\u2026")
+        out.append(wrap(400, y + 50, " ".join(about), 72, 'font-size="13" style="fill:#42586e"'))
         out.append("</g>")
     if data["base"] != target:
         text(340, 135, f"Task counts below compare with GitHub's {short(target, 14)} (last fetch).", 'font-size="13" fill="#5d7287"')
@@ -204,7 +219,7 @@ def page(data: dict) -> str:
         if other in [q["name"] for q in data["planes"][index + 1:]]
     )
     folders = "".join(
-        f"<li><b>{escape(p['name'])}</b> ({escape(p['agent'])})<br><code>{escape(p['branch'])}</code><br>"
+        f"<li><b>{escape(p['name'])}</b> ({escape(p['agent'])})<br>{escape(p['summary'])}<br><code>{escape(p['branch'])}</code><br>"
         f"<code>{escape(p['folder'])}</code></li>"
         for p in data["planes"]
     )
@@ -223,7 +238,7 @@ summary{{cursor:pointer;font-weight:700}} pre{{overflow:auto}} code{{font-size:1
 <h1>{escape(data['project'])}</h1>
 <p>Snapshot taken {datetime.now():%b %d, %H:%M}. Run dashboard again to refresh.</p>
 <div class="next">NEXT: {escape(next_step(data))}</div>
-<p><b>Key:</b> \u2460 numbers = suggested merge order (\u2013 = not ready) &nbsp; \u2705 up to date, no shared files &nbsp; \U0001f504 behind: merge main into it first &nbsp; \u26a0\ufe0f shares files &nbsp; \u270f\ufe0f commit first &nbsp; \U0001f4a4 nothing new</p>
+<p><b>Key:</b> \u2460 numbers = suggested merge order (\u2013 = not ready) &nbsp; \u2705 up to date, no shared files &nbsp; \U0001f504 behind: merge main into it first &nbsp; \u26a0\ufe0f shares files &nbsp; \u270f\ufe0f commit first &nbsp; \U0001f4a4 nothing new &nbsp; \U0001f9f9 safe to clean up (removing a worktree also deletes ignored files such as .env)</p>
 <p><b>new</b> = commits only on that branch (ahead). <b>missing from main</b> = commits on main that the branch lacks (behind).</p>
 <div class="map">{diagram(data)}{empty}</div>
 <details><summary>Shared files</summary><ul>{shared or '<li>None found.</li>'}</ul></details>
