@@ -35,7 +35,7 @@ Traffic Control does not require a coordinator chat or a dashboard. It does not 
 
 ## Dashboard
 
-Say `/traffic-control dashboard` (`$traffic-control dashboard` in Codex) to get a one-page airport view of this project: worktrees, commits ahead and behind, shared files, a suggested merge order, and the git tree. It is a snapshot, so run it again to refresh.
+Say `/traffic-control dashboard` (`$traffic-control dashboard` in Codex) to get a one-page branch map of this project: your next step, worktrees, commits ahead and behind, shared files, and the git tree. It is a snapshot, so run it again to refresh.
 
 ## Install
 

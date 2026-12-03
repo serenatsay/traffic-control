@@ -1,4 +1,4 @@
-"""Read-only, one-page airport view of a project's worktrees."""
+"""Read-only, one-page branch map of a project's worktrees."""
 
 from __future__ import annotations
 
@@ -87,68 +87,115 @@ def remote_sentence(data: dict) -> str:
     return f"Local {target} matches origin/{target} as of the last fetch."
 
 
-PLANE = (
-    '<svg viewBox="0 0 120 60" aria-hidden="true"><path d="M8 32q0-9 14-9h66q24 2 24 10t-24 9H30Q8 42 8 32z" '
-    'fill="{c}"/><path d="M48 30L34 6h14l24 24zM48 38L36 56h12l22-18zM14 26L6 10h10l14 15z" fill="{c}"/>'
-    '<circle cx="86" cy="31" r="3" fill="#fff"/><circle cx="74" cy="31" r="3" fill="#fff"/>'
-    '<circle cx="62" cy="31" r="3" fill="#fff"/></svg>'
-)
-
-
-def card(plane: dict, target: str) -> str:
+def status(plane: dict) -> tuple[str, str, str]:
+    """Colour, icon and one plain sentence for a task."""
     if plane["missing"]:
-        mood, colour = "Folder missing", "#8a8f98"
-    elif plane["overlaps"]:
-        mood, colour = "Turbulence: shares files", "#e4572e"
-    elif plane["unsaved"]:
-        mood, colour = "Boarding: unsaved changes", "#f0a202"
-    elif plane["ahead"]:
-        mood, colour = "Ready for landing checks", "#2a9d6f"
-    else:
-        mood, colour = "Parked: nothing new", "#5b7cfa"
-    ahead = "?" if plane["ahead"] is None else plane["ahead"]
-    behind = "?" if plane["behind"] is None else plane["behind"]
-    shared = "".join(
-        f"<li>With <b>{escape(name)}</b>: {escape(', '.join(files))}</li>"
-        for name, files in plane["overlaps"].items()
-    )
-    return (
-        f'<article style="border-top:8px solid {colour}">{PLANE.format(c=colour)}'
-        f'<h3>{escape(plane["name"])}</h3><p><b>{mood}</b></p>'
-        f'<p>{ahead} ahead, {behind} behind {escape(target)}<br>{plane["unsaved"]} unsaved file(s)<br>'
-        f'Agent: {escape(plane["agent"])}</p><p><code>{escape(plane["branch"])}</code><br>'
-        f'<code>{escape(plane["folder"])}</code></p>{f"<ul>{shared}</ul>" if shared else ""}</article>'
-    )
+        return "#8a8f98", "\u2754", "Folder is missing"
+    if plane["unsaved"]:
+        return "#e09a00", "\u270f\ufe0f", f"{plane['unsaved']} unsaved file(s): commit first"
+    if not plane["ahead"]:
+        return "#5b7cfa", "\U0001f4a4", "Nothing new to merge"
+    if plane["overlaps"]:
+        name, files = next(iter(plane["overlaps"].items()))
+        more = len(files) - 1 + len(plane["overlaps"]) - 1
+        return "#e4572e", "\u26a0\ufe0f", f"Shares {files[0]} with {name}" + (" and more" if more else "")
+    return "#2a9d6f", "\u2705", "Ready to check and merge"
+
+
+def next_step(data: dict) -> str:
+    target, remote, main = data["target"], data["remote"], data["main"]
+    if remote and remote[0]:
+        return f"Bring local {target} up to date with origin/{target} before merging"
+    if main and main["unsaved"]:
+        return f"Commit or set aside the unsaved files in your {target} folder"
+    if data["queue"]:
+        return f'Merge "{data["queue"][0]}"'
+    unsaved = next((p for p in data["planes"] if p["unsaved"]), None)
+    if unsaved:
+        return f'Commit the work in "{unsaved["name"]}"'
+    if remote and remote[1]:
+        return f"Push {target} to GitHub"
+    return "Nothing waiting. Start something new"
+
+
+def short(text: str, limit: int) -> str:
+    return escape(text if len(text) <= limit else text[: limit - 1] + "\u2026")
+
+
+def dot(x: int, y: int, colour: str) -> str:
+    return f'<circle cx="{x}" cy="{y}" r="8" fill="#fff" stroke="{colour}" stroke-width="5"/>'
+
+
+def diagram(data: dict) -> str:
+    target = data["target"]
+    planes = data["planes"]
+    height = 190 + 86 * len(planes)
+    navy, grey = "#17324d", "#9aa9b8"
+    out = [f'<svg viewBox="0 0 960 {height}" role="img" aria-label="Branch map">']
+
+    def text(x: int, y: int, value: str, extra: str = "") -> None:
+        out.append(f'<text x="{x}" y="{y}" {extra}>{value}</text>')
+
+    bold = 'font-weight="700"'
+    # GitHub's copy, then the local main line.
+    text(20, 45, f"GitHub {short(target, 14)}", bold)
+    out.append(f'<path d="M190 40H330" stroke="{grey}" stroke-width="6" stroke-linecap="round"/>')
+    out.append(dot(200, 40, grey) + dot(320, 40, grey))
+    out.append(f'<path d="M320 52V98" stroke="{grey}" stroke-width="3" stroke-dasharray="4 6"/>')
+    text(340, 80, short(remote_sentence(data), 80), 'font-size="14"')
+    text(20, 115, f"Local {short(target, 14)}", bold)
+    out.append(f'<path d="M190 110H920l-14 -10m14 10l-14 10" fill="none" stroke="{navy}" stroke-width="6" stroke-linecap="round"/>')
+    out.append(dot(200, 110, navy) + dot(260, 110, navy) + dot(320, 110, navy))
+    # Longest drop first so earlier branches are painted on top of later trunks.
+    for index in reversed(range(len(planes))):
+        plane = planes[index]
+        colour, _, _ = status(plane)
+        y = 180 + 86 * index
+        out.append(f'<path d="M230 110V{y - 24}q0 24 24 24H380" fill="none" stroke="{colour}" stroke-width="6" stroke-linecap="round"/>')
+    for index, plane in enumerate(planes):
+        colour, icon, sentence = status(plane)
+        y = 180 + 86 * index
+        for step in range(min(plane["ahead"] or 0, 4)):
+            out.append(dot(290 + 30 * step, y, colour))
+        out.append(f'<g><title>{escape(plane["name"])}: {escape(plane["folder"])}</title>')
+        text(400, y - 4, short(plane["name"], 24), bold)
+        text(400, y + 18, f'{plane["ahead"]} ahead, {plane["behind"]} behind', 'font-size="13" fill="#5d7287"')
+        out.append(f'<rect x="605" y="{y - 24}" width="345" height="48" rx="24" fill="{colour}" fill-opacity=".13"/>')
+        text(620, y + 5, f"{icon} {short(sentence, 40)}", 'font-size="14"')
+        out.append("</g>")
+    out.append("</svg>")
+    return "".join(out)
 
 
 def page(data: dict) -> str:
-    target = escape(data["target"])
-    cards = "".join(card(p, data["target"]) for p in data["planes"]) or "<p>No planes in the air.</p>"
-    queue = "".join(f"<li>{escape(name)}</li>" for name in data["queue"])
-    queue = f"<ol>{queue}</ol>" if queue else "<p>Nothing is committed, saved and waiting to land.</p>"
-    main = data["main"]
-    warning = f" Its folder has {main['unsaved']} unsaved file(s)." if main and main["unsaved"] else ""
+    shared = "".join(
+        f"<li><b>{escape(p['name'])}</b> and <b>{escape(other)}</b>: {escape(', '.join(files))}</li>"
+        for index, p in enumerate(data["planes"])
+        for other, files in p["overlaps"].items()
+        if other in [q["name"] for q in data["planes"][index + 1:]]
+    )
+    folders = "".join(
+        f"<li><b>{escape(p['name'])}</b> ({escape(p['agent'])})<br><code>{escape(p['branch'])}</code><br>"
+        f"<code>{escape(p['folder'])}</code></li>"
+        for p in data["planes"]
+    )
+    empty = "" if data["planes"] else "<p>No task branches in separate worktrees yet.</p>"
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Traffic Control: {escape(data['project'])}</title>
 <style>
-body{{margin:0;font:15px/1.5 ui-rounded,system-ui,sans-serif;background:#d9efff;color:#17324d}}
+body{{margin:0;font:15px/1.5 ui-rounded,system-ui,sans-serif;background:#eef6ff;color:#17324d}}
 main{{max-width:1000px;margin:auto;padding:24px}}
-header{{display:flex;gap:18px;align-items:center}} header svg{{width:90px;flex:none}}
-.runway{{background:#34404d;color:#fff;border-radius:14px;padding:16px 20px;border-bottom:6px dashed #ffd84d}}
-.planes{{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}}
-article,section{{background:#fff;border-radius:14px;padding:14px 18px}} article svg{{width:110px}}
-code{{font-size:12px;overflow-wrap:anywhere}}
-pre{{overflow:auto;background:#10243a;color:#cfe8ff;padding:16px;border-radius:12px}}
+.map,details{{background:#fff;border-radius:18px;padding:16px 20px;margin:14px 0;box-shadow:0 4px 18px #17324d14}}
+.map{{overflow-x:auto}} .map svg{{display:block;width:100%;min-width:720px;fill:#17324d}}
+.next{{background:#ffd84d;border-radius:18px;padding:14px 22px;font-size:19px;font-weight:700}}
+summary{{cursor:pointer;font-weight:700}} pre{{overflow:auto}} code{{font-size:12px;overflow-wrap:anywhere}}
 </style><main>
-<header><svg viewBox="0 0 80 120" aria-hidden="true"><path d="M30 55h20l6 62H24z" fill="#8795a6"/>
-<path d="M12 28h56l-10 28H22z" fill="#35c2e8"/><path d="M10 20h60v10H10z" fill="#17324d"/>
-<path d="M39 2h3v18h-3z" fill="#17324d"/><circle cx="40" cy="4" r="4" fill="#e4572e"/></svg>
-<div><h1>{escape(data['project'])} control tower</h1>
-<p>Snapshot taken {datetime.now():%b %d, %H:%M}. Run dashboard again to refresh.</p></div></header>
-<div class="runway"><h2>Runway: {target}</h2><p>{escape(remote_sentence(data))}{warning}</p></div>
-<h2>Planes (worktrees)</h2><div class="planes">{cards}</div>
-<h2>Suggested landing order</h2><section>{queue}
-<p>A suggestion from file overlap and size, not a conflict or test check. Merge one, then update the others.</p></section>
-<h2>Flight paths (git tree, newest first)</h2><pre>{escape(data['tree'])}</pre>
+<h1>{escape(data['project'])}</h1>
+<p>Snapshot taken {datetime.now():%b %d, %H:%M}. Run dashboard again to refresh.</p>
+<div class="next">NEXT: {escape(next_step(data))}</div>
+<div class="map">{diagram(data)}{empty}</div>
+<details><summary>Shared files</summary><ul>{shared or '<li>None found.</li>'}</ul></details>
+<details><summary>Folders and branches</summary><ul>{folders}</ul></details>
+<details><summary>Full git tree</summary><pre>{escape(data['tree'])}</pre></details>
 </main></html>"""

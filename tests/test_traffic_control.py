@@ -108,7 +108,7 @@ class TrafficControlTests(GitFixture):
             self.commit(Path(task["folder"]), "feature.txt", f"{name}\n", name)
         result = self.cli(self.repo, "dashboard")
         html = Path(result["path"]).read_text(encoding="utf-8")
-        self.assertIn("Turbulence", html)
+        self.assertIn("Shares feature.txt", html)
         self.assertIn("feature.txt", html)
         self.assertIn("One &lt;b&gt;", html)
         self.assertNotIn("One <b>", html)
