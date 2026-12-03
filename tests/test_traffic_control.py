@@ -66,6 +66,42 @@ class GitFixture(unittest.TestCase):
 
 class TrafficControlTests(GitFixture):
 
+    def add_origin(self) -> None:
+        remote = self.base / "remote.git"
+        self.git(self.base, "init", "--bare", "-b", "main", str(remote))
+        self.git(self.repo, "remote", "add", "origin", str(remote))
+        self.git(self.repo, "push", "origin", "main")
+
+    def push_from_elsewhere(self) -> None:
+        other = self.base / "other"
+        self.git(self.base, "clone", str(self.base / "remote.git"), str(other))
+        self.git(other, "config", "user.name", "Other User")
+        self.git(other, "config", "user.email", "other@example.com")
+        self.commit(other, "remote.txt", "remote\n", "Remote work")
+        self.git(other, "push", "origin", "main")
+
+    def test_start_includes_unpushed_local_main_commits(self) -> None:
+        self.add_origin()
+        self.commit(self.repo, "local.txt", "local\n", "Local work")
+        task = self.cli(self.repo, "start", "Grammar quiz")
+        self.assertTrue((Path(task["folder"]) / "local.txt").exists())
+
+    def test_start_includes_newer_origin_commits(self) -> None:
+        self.add_origin()
+        self.push_from_elsewhere()
+        task = self.cli(self.repo, "start", "Grammar quiz")
+        self.assertTrue((Path(task["folder"]) / "remote.txt").exists())
+
+    def test_start_stops_when_local_and_origin_main_diverge(self) -> None:
+        self.add_origin()
+        self.push_from_elsewhere()
+        self.commit(self.repo, "local.txt", "local\n", "Local work")
+        blocked = self.cli(self.repo, "start", "Grammar quiz", success=False)
+        self.assertIn("each have commits", blocked["error"])
+        self.assertEqual(self.cli(self.repo, "status")["tasks"], [])
+        chosen = self.cli(self.repo, "start", "Grammar quiz", "--base", "origin/main")
+        self.assertTrue((Path(chosen["folder"]) / "remote.txt").exists())
+
     def test_start_reuses_feature_across_conversations(self) -> None:
         first = self.cli(self.repo, "start", "Grammar quiz", "--agent", "codex")
         self.assertEqual(first["action"], "created")

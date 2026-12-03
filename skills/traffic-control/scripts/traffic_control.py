@@ -123,6 +123,22 @@ def slugify(title: str) -> str:
     return slug[:50].rstrip("-")
 
 
+def newest_base(path: Path, base: str, target: str) -> str:
+    """Pick whichever of local and origin's copy of the main branch has all the work."""
+    local = f"refs/heads/{target}"
+    remote = f"refs/remotes/origin/{target}"
+    if not git_ok(path, "show-ref", "--verify", remote):
+        return base
+    if git_ok(path, "merge-base", "--is-ancestor", local, remote):
+        return f"origin/{target}"
+    if git_ok(path, "merge-base", "--is-ancestor", remote, local):
+        return target
+    raise TrafficError(
+        f"Local '{target}' and 'origin/{target}' each have commits the other lacks. "
+        f"Bring them together first, or choose one with --base {target} or --base origin/{target}."
+    )
+
+
 def choose_base(path: Path, requested: str | None) -> tuple[str, str]:
     if requested:
         if not git_ok(path, "rev-parse", "--verify", f"{requested}^{{commit}}"):
@@ -279,6 +295,8 @@ def start(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
                 if fetch.returncode:
                     raise TrafficError("Could not update the project from origin. Check the network, or retry with --no-fetch.")
             base, target = choose_base(root, args.base)
+            if not args.base:
+                base = newest_base(root, base, target)
             branch = f"traffic/{task_id}"
             if git_ok(root, "show-ref", "--verify", f"refs/heads/{branch}"):
                 raise TrafficError(f"Branch '{branch}' already exists. Inspect it before starting again.")

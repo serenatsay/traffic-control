@@ -53,7 +53,7 @@ The skill needs Git 2.38 or newer and Python 3.10 or newer. Git 2.38 added the c
 
 ## What happens behind the scenes
 
-- `start` uses the project's current linked worktree when there is one. Otherwise it creates a branch such as `traffic/grammar-quiz` and a sibling folder such as `perrito-traffic-control/grammar-quiz`. It fetches `origin` when available and starts from the default branch.
+- `start` uses the project's current linked worktree when there is one. Otherwise it creates a branch such as `traffic/grammar-quiz` and a sibling folder such as `perrito-traffic-control/grammar-quiz`. It fetches `origin` when available and starts from the default branch, using your local copy if it has unpushed commits. If the local and `origin` copies have diverged, it stops and asks you to choose.
 - Repeating `start` with the same feature name returns its existing folder, even after a merge. An explicit parallel attempt gets another branch and folder.
 - A small task list lives in the repository's Git metadata. It is shared by the repository's local worktrees and is not added to your source files.
 - `preview` currently recognizes npm projects whose dev script runs Vite. It installs dependencies in the task worktree when needed, chooses a free localhost port, waits for the server to respond, and records its process and log in local Git metadata. Repeating the command returns the existing link. `--stop` stops only the server Traffic Control started for that task.
