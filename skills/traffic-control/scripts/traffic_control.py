@@ -743,7 +743,25 @@ def preview(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any
         raise TrafficError(f"The preview server did not become ready. Its log is at {log_path}.")
 
 
+def show_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import dashboard
+
+    with locked_registry(common) as data:
+        tasks = dict(data["tasks"])
+    _, target = choose_base(root, None)
+    output = common / "traffic-control-dashboard.html"
+    output.write_text(dashboard.page(dashboard.collect(root, tasks, worktrees(root), target)), encoding="utf-8")
+    if args.open:
+        import webbrowser
+
+        webbrowser.open(output.as_uri())
+    return {"action": "dashboard", "path": str(output)}
+
+
 def render(result: dict[str, Any]) -> str:
+    if result["action"] == "dashboard":
+        return f"Dashboard saved: {result['path']}"
     if result["action"] == "status":
         if not result["tasks"]:
             return "Traffic Control has no recorded tasks in this project."
@@ -809,6 +827,8 @@ def parse_args() -> argparse.Namespace:
     preview_mode = preview_parser.add_mutually_exclusive_group()
     preview_mode.add_argument("--status", action="store_true", help="Check whether the preview is running")
     preview_mode.add_argument("--stop", action="store_true", help="Stop this task's preview")
+    dashboard_parser = sub.add_parser("dashboard", help="Make a one-page picture of this project's worktrees")
+    dashboard_parser.add_argument("--open", action="store_true", help="Open it in your browser")
     return parser.parse_args()
 
 
@@ -817,7 +837,7 @@ def main() -> int:
     try:
         root = repo_root(args.repo.resolve())
         common = common_git_dir(root)
-        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "merge": merge, "preview": preview}
+        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "merge": merge, "preview": preview, "dashboard": show_dashboard}
         result = handlers[args.command](args, root, common)
     except TrafficError as exc:
         if args.json:

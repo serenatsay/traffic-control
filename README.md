@@ -33,6 +33,10 @@ It reviews the changes, runs the project's checks, and checks for merge problems
 
 Traffic Control does not require a coordinator chat or a dashboard. It does not automatically read the contents of other conversations. Use a handoff note when moving work from one conversation to another.
 
+## Dashboard
+
+Say `/traffic-control dashboard` (`$traffic-control dashboard` in Codex) to get a one-page airport view of this project: worktrees, commits ahead and behind, shared files, a suggested merge order, and the git tree. It is a snapshot, so run it again to refresh.
+
 ## Install
 
 With a recent GitHub CLI that supports `gh skill install`:

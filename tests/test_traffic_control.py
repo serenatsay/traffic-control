@@ -102,6 +102,18 @@ class TrafficControlTests(GitFixture):
         chosen = self.cli(self.repo, "start", "Grammar quiz", "--base", "origin/main")
         self.assertTrue((Path(chosen["folder"]) / "remote.txt").exists())
 
+    def test_dashboard_shows_overlapping_tasks(self) -> None:
+        for name in ("One <b>", "Two"):
+            task = self.cli(self.repo, "start", name)
+            self.commit(Path(task["folder"]), "feature.txt", f"{name}\n", name)
+        result = self.cli(self.repo, "dashboard")
+        html = Path(result["path"]).read_text(encoding="utf-8")
+        self.assertIn("Turbulence", html)
+        self.assertIn("feature.txt", html)
+        self.assertIn("One &lt;b&gt;", html)
+        self.assertNotIn("One <b>", html)
+        self.assertEqual(self.git(self.repo, "status", "--porcelain").stdout, "")
+
     def test_start_reuses_feature_across_conversations(self) -> None:
         first = self.cli(self.repo, "start", "Grammar quiz", "--agent", "codex")
         self.assertEqual(first["action"], "created")
