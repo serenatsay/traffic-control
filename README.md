@@ -37,6 +37,8 @@ Traffic Control does not require a coordinator chat or a dashboard. It does not 
 
 Say `/traffic-control map` (`$traffic-control map` in Codex) to open a one-page branch map of this project: your next step, a numbered merge order, worktrees, new and missing commits, shared files, and the git tree. It updates every 10 seconds for up to 8 hours; say `map stop` to end it sooner.
 
+If the project deploys to Cloudflare Pages through a GitHub Actions workflow, and you are signed in to the GitHub CLI, the map also shows a **Live site** row. It names a live commit only when the public site's files match that deploy's build; otherwise it says "Not verified". It checks about once a minute and never deploys.
+
 ## Install
 
 With a recent GitHub CLI that supports `gh skill install`:
