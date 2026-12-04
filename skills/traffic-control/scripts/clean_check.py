@@ -172,6 +172,9 @@ def chat_reason(chats: list[dict]) -> str:
     chat = chat or next((c for c in reversed(chats) if c["archived"] is None), None)
     if chat is None:
         return ""
+    if chat.get("found"):
+        name = f'The chat "{clean(chat["title"])}"' if chat["title"] else f"A {APPS.get(chat['app'], '')} chat"
+        return f"{name} {'is' if sure else 'may be'} open in its folder"
     name = f'Its chat "{clean(chat["title"])}"' if chat["title"] else f"Its {APPS.get(chat['app'], '')} chat"
     return f"{name} is open" if sure else f"{name} may be open"
 

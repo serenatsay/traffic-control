@@ -1,4 +1,4 @@
-"""Names of linked chats, read from the Codex and Claude apps' own files.
+"""Names of chats, read from the Codex and Claude apps' own files.
 
 Nothing is ever written. Only a chat's ID, name and archived flag are kept, and any failure
 just means the name is not known.
@@ -12,7 +12,7 @@ import re
 import stat
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -84,8 +84,13 @@ def newest_state(codex: Path) -> Path | None:
     return codex / max(found)[1] if found else None
 
 
-def read_threads(path: Path, wanted: list[str]) -> dict[str, tuple[str, bool | None]]:
-    """Names and archived flags. Never title or first_user_message, which hold what people typed."""
+def codex_home(home: Path | None = None) -> Path:
+    return Path(os.environ.get("CODEX_HOME") or (home or Path.home()) / ".codex")
+
+
+@contextmanager
+def threads_table(path: Path) -> Iterator[tuple[Any, set[str]]]:
+    """Codex's list of chats, opened for a short look that changes nothing, and its column names."""
     import sqlite3
 
     with path.open("rb") as file:
@@ -97,16 +102,21 @@ def read_threads(path: Path, wanted: list[str]) -> dict[str, tuple[str, bool | N
     try:
         with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro{options}", uri=True, timeout=LOCK_SECONDS)) as database:
             database.set_progress_handler(lambda: time.monotonic() > give_up, 10_000)
-            columns = {row[1] for row in database.execute("PRAGMA table_info(threads)")}
-            if "id" not in columns:
-                return {}
-            # These names are fixed, so nothing from outside reaches the SQL text.
-            name = "substr(name, 1, 1000)" if "name" in columns else "NULL"
-            archived = "archived" if "archived" in columns else "NULL"
-            query = f"SELECT {name}, {archived} FROM threads WHERE id = ?"
-            found = {chat: database.execute(query, (chat,)).fetchone() for chat in wanted}
+            yield database, {row[1] for row in database.execute("PRAGMA table_info(threads)")}
     except sqlite3.Error as exc:
         raise OSError("Codex's chat list could not be read") from exc
+
+
+def read_threads(path: Path, wanted: list[str]) -> dict[str, tuple[str, bool | None]]:
+    """Names and archived flags. Never title or first_user_message, which hold what people typed."""
+    with threads_table(path) as (database, columns):
+        if "id" not in columns:
+            return {}
+        # These names are fixed, so nothing from outside reaches the SQL text.
+        name = "substr(name, 1, 1000)" if "name" in columns else "NULL"
+        archived = "archived" if "archived" in columns else "NULL"
+        query = f"SELECT {name}, {archived} FROM threads WHERE id = ?"
+        found = {chat: database.execute(query, (chat,)).fetchone() for chat in wanted}
     flags: dict[Any, bool] = {0: False, 1: True}
     return {
         chat: (tidy(row[0]), flags.get(row[1]) if isinstance(row[1], int) else None) for chat, row in found.items() if row
@@ -118,7 +128,7 @@ class ChatNames:
 
     def __init__(self, home: Path | None = None, codex: Path | None = None) -> None:
         self.home = home or Path.home()
-        self.codex = codex or Path(os.environ.get("CODEX_HOME") or self.home / ".codex")
+        self.codex = codex or codex_home(self.home)
         self.threads: dict[str, tuple[str, bool | None]] = {}
         self.seen: dict[str, tuple[tuple, frozenset[str]]] = {}  # Each session file's chat IDs.
         self.sessions: dict[str, tuple[tuple, str, str, bool | None]] = {}  # Linked chats only.

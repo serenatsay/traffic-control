@@ -15,8 +15,8 @@ NO_BRANCH, NO_BRANCH_WORDS = "(no branch)", "Folder with no branch"
 
 
 def primary(plane: dict) -> dict | None:
-    """The newest linked chat, preferring ones that are not archived."""
-    chats = plane.get("chats") or []
+    """The newest chat, preferring ones that are not archived, then linked ones over ones found in the folder."""
+    chats = sorted(plane.get("chats") or [], key=lambda chat: not chat.get("found"))
     return next((c for c in reversed(chats) if not c["archived"]), chats[-1] if chats else None)
 
 
@@ -32,7 +32,8 @@ def words(plane: dict) -> tuple[str, str]:
     if not chat:
         return "", "Chat not linked"
     others = len(plane["chats"]) - 1
-    extras = [*(["archived"] if chat["archived"] else []), *([f"{others} more chat{'s' if others > 1 else ''}"] if others else [])]
+    where = ["in this folder"] if chat.get("found") else []
+    extras = [*where, *(["archived"] if chat["archived"] else []), *([f"{others} more chat{'s' if others > 1 else ''}"] if others else [])]
     if chat["title"]:
         return chat["title"], " · ".join(extras)
     return "", "\n".join(["Chat name not found", *([" · ".join(extras)] if extras else [])])

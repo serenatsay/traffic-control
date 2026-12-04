@@ -77,8 +77,9 @@ def uploaded(root: Path, head: str, target: str, heads: dict[str, str], branch: 
 
 def collect(
     root: Path, tasks: dict, trees: list[dict], target: str, heads: dict[str, str] | None = None,
-    chats: dict[str, list[dict]] | None = None,
+    chats: dict[str, list[dict]] | None = None, loose_chats: dict[str, list[dict]] | None = None,
 ) -> dict:
+    """chats is by branch. loose_chats is by folder, for folders with no branch."""
     by_branch = {task["branch"]: task for task in tasks.values()}
     # Full names, so a branch that happens to be called origin/main is never mistaken for GitHub's main.
     local_ref, remote_ref = f"refs/heads/{target}", f"refs/remotes/origin/{target}"
@@ -120,7 +121,7 @@ def collect(
             "folder": str(folder),
             "agent": ", ".join(task.get("agents", [])) or "not tracked",
             "ahead": ahead, "behind": behind, "missing": not exists,
-            "chats": (chats or {}).get(branch, []),
+            "chats": (chats or {}).get(branch, []) if branch else (loose_chats or {}).get(tree["worktree"], []),
             "head": head, "pending": unsaved, "deleted": deleted,
             "already_in_main": bool(cherry) and all(line.startswith("- ") for line in cherry),
             "unsaved": len(unsaved), "files": sorted(committed | unsaved),

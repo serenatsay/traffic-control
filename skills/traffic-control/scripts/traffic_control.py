@@ -18,7 +18,7 @@ import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, NamedTuple
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -429,17 +429,39 @@ def link(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
     return {"action": "linked", "branch": branch, "title": title, "app": chat["app"]}
 
 
-def branch_chats(root: Path, data: dict[str, Any]) -> tuple[dict[str, list[dict]], dict[str, list[dict[str, str]]]]:
-    """Each local branch's linked chats, as the map shows them and as they are saved."""
+class Chats(NamedTuple):
+    shown: dict[str, list[dict]]  # Each branch's chats as the map shows them, with no IDs.
+    linked: dict[str, list[dict[str, str]]]  # Each branch's links as they are saved.
+    loose: dict[str, list[dict]]  # Chats in folders with no branch, by folder.
+    unread: bool  # Codex's chat list exists but could not be read, so chats may be missing.
+
+
+def branch_chats(root: Path, data: dict[str, Any], trees: list[dict[str, str]]) -> Chats:
+    """Chats linked to a local branch, and Codex chats found in a worktree other than the main folder."""
     use_scripts()
+    import chat_folders
     import chat_links
     import chat_names
 
     refs = git(root, "for-each-ref", "--format=%(refname)", "refs/heads").stdout.split("\n")
     branches = (ref.removeprefix("refs/heads/") for ref in refs if ref)
     linked = {branch: found for branch in branches if (found := chat_links.links(data, branch))}
-    names = chat_names.lookup((chat["app"], chat["id"]) for found in linked.values() for chat in found)
-    return {branch: chat_names.named(found, names) for branch, found in linked.items()}, linked
+    rest = [tree for tree in trees[1:] if "bare" not in tree]
+    found, unread = chat_folders.find(tree["worktree"] for tree in rest)
+    ids = [("codex", chat.id) for chats in found.values() for chat in chats]
+    names = chat_names.lookup([*((chat["app"], chat["id"]) for chats in linked.values() for chat in chats), *ids])
+    shown = {branch: chat_names.named(chats, names) for branch, chats in linked.items()}
+    here: dict[str, list] = {}
+    for tree in rest:  # Git can be forced to open one branch in two folders.
+        if tree.get("branch") and tree["worktree"] in found:
+            branch = tree["branch"].removeprefix("refs/heads/")
+            here = {**here, branch: [*here.get(branch, []), *found[tree["worktree"]]]}
+    added = {branch: chat_folders.with_found(shown.get(branch, []), linked.get(branch, []), chats, names) for branch, chats in here.items()}
+    loose = {
+        tree["worktree"]: chat_folders.with_found([], [], found[tree["worktree"]], names)
+        for tree in rest if not tree.get("branch") and tree["worktree"] in found
+    }
+    return Chats({**shown, **added}, linked, loose, unread)
 
 
 def clean(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
@@ -903,10 +925,10 @@ def write_dashboard(
     trees = worktrees(root)
     with locked_registry(common) as data:
         tasks = dict(data["tasks"])
-    chats, _ = branch_chats(root, data)
+    chats = branch_chats(root, data, trees)
     _, target = choose_base(root, None)
     output = common / "traffic-control-dashboard.html"
-    snapshot = dashboard.collect(root, tasks, trees, target, heads, chats)
+    snapshot = dashboard.collect(root, tasks, trees, target, heads, chats.shown, chats.loose)
     snapshot["refresh"] = refresh
     snapshot["live"] = live
     dashboard.save(output, snapshot)

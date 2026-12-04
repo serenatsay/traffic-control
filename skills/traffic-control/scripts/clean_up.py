@@ -25,6 +25,7 @@ REMOVE_SECONDS = 900
 FETCH_SECONDS = 120
 REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE")
 NO_LSOF = "I couldn't check whether a program is using these folders."
+NO_CHAT_LIST = "I couldn't read Codex's chat list, so a Codex chat may be open in these folders."
 CHATS_STAY = "Chats stay, but a chat can't keep working in a folder that was deleted."
 NOT_COMMITTED = "It has changes that are not committed"
 MOVED = "It changed while I was checking"
@@ -130,7 +131,8 @@ def look(tools: Any, data: dict, root: Path, names: list[str]) -> dict[str, Any]
     clean_check.look_again()
     trees = tools.worktrees(root)
     _, target = tools.choose_base(root, None)
-    chats, links = tools.branch_chats(root, data)
+    known = tools.branch_chats(root, data, trees)
+    chats = known.shown
     found = dashboard.collect(root, data["tasks"], trees, target, None, chats)
     snap = clean_check.snapshot(root, trees, target, data["tasks"])
     processes = clean_check.working_folders()
@@ -155,11 +157,12 @@ def look(tools: Any, data: dict, root: Path, names: list[str]) -> dict[str, Any]
         notes = [task["handoff"] for task in branch_tasks(data, branch).values() if task.get("handoff")]
         view = {**item, "reason": reason or ("" if ref else clean_check.UNCHECKED), "sha": ref["sha"] if ref else "", "handoff": "\n".join(notes), "trash": trash}
         (held if view["reason"] else ready).append(view)
-    warnings = [NO_LSOF] if processes is None and any(i["folder"] for i in ready) else []
+    problems = [*([NO_LSOF] if processes is None else []), *([NO_CHAT_LIST] if known.unread else [])]
+    warnings = problems if any(i["folder"] for i in ready) else []
     return {
         "target": target, "ready": ready, "held": held, "warnings": warnings,
         "left_out": 0 if names else sum(1 for p in done if p["unsaved"] and p["folder"] != str(snap["main"])),
-        "plan": plan_id(ready, links, snap["remote"], target, warnings) if ready and snap["remote"] else None,
+        "plan": plan_id(ready, known.linked, snap["remote"], target, warnings) if ready and snap["remote"] else None,
     }
 
 
@@ -180,12 +183,14 @@ def recheck(tools: Any, data: dict, root: Path, target: str, item: dict) -> dict
         raise Stop(MOVED)
     if branch not in snap["on_github"] or not clean_check.worked(snap, branch):
         raise Stop(f"GitHub's {target} no longer has all its commits")
-    chats, _ = tools.branch_chats(root, data)
+    chats = tools.branch_chats(root, data, trees)
+    if chats.unread and folder and not item.get("unread"):
+        raise Stop(NO_CHAT_LIST.rstrip("."))
     processes = clean_check.working_folders() if folder else []
     if processes is None and not item["unchecked"]:
         raise Stop(NO_LSOF.rstrip("."))
     reason, trash = local_look(root, snap["main"], folder, processes)
-    reason = reason or clean_check.hold_reason(snap, branch, folder, chats.get(branch, []), fresh=True)
+    reason = reason or clean_check.hold_reason(snap, branch, folder, chats.shown.get(branch, []), fresh=True)
     if reason:
         raise Stop(reason)
     if trash != item["trash"]:
@@ -244,7 +249,7 @@ def forget(data: dict, branch: str) -> dict:
 
 
 def public(item: dict) -> dict:
-    return {key: value for key, value in item.items() if key != "unchecked"}
+    return {key: value for key, value in item.items() if key not in ("unchecked", "unread")}
 
 
 def apply(tools: Any, data: dict, root: Path, common: Path, plan: str, names: list[str]) -> dict[str, Any]:
@@ -252,13 +257,13 @@ def apply(tools: Any, data: dict, root: Path, common: Path, plan: str, names: li
     if now["plan"] != plan or now["held"]:
         blocked = "".join(f' "{item["name"]}": {item["reason"]}.' for item in now["held"])
         raise tools.TrafficError(f"Things changed since that list was made, so nothing was deleted.{blocked} Run clean again and show the new list.")
-    unchecked = bool(now["warnings"])
+    agreed = {"unchecked": NO_LSOF in now["warnings"], "unread": NO_CHAT_LIST in now["warnings"]}
     deleted: list[dict] = []
     for at, item in enumerate(now["ready"]):
         stopped = saved = None
         trashed: list[dict] = []
         try:
-            delete(tools, data, root, now["target"], {**item, "unchecked": unchecked}, trashed)
+            delete(tools, data, root, now["target"], {**item, **agreed}, trashed)
         except Stop as exc:
             stopped = exc
         except (tools.TrafficError, OSError, ValueError) as exc:
@@ -319,10 +324,14 @@ def chat_words(item: dict) -> str:
     if not item["chats"]:
         return "no chat linked, so I can't tell whether one is open"
     return ", ".join(
-        f'"{chat["title"]}" ({chat_links.APPS.get(chat["app"], "chat")}{", archived" if chat["archived"] else ""})' if chat["title"]
-        else f'{chat_links.APPS.get(chat["app"], "")} chat with no name{", archived" if chat["archived"] else ""}'
+        f'"{chat["title"]}" ({chat_links.APPS.get(chat["app"], "chat")}{chat_notes(chat)})' if chat["title"]
+        else f'{chat_links.APPS.get(chat["app"], "")} chat with no name{chat_notes(chat)}'
         for chat in item["chats"]
     )
+
+
+def chat_notes(chat: dict) -> str:
+    return f'{", in this folder" if chat.get("found") else ""}{", archived" if chat["archived"] else ""}'
 
 
 def deleted_lines(deleted: list[dict]) -> list[str]:
