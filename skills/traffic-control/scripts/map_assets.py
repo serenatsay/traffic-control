@@ -14,9 +14,7 @@ summary{cursor:pointer;font-weight:700}
 td{padding:4px 14px 4px 0;vertical-align:top}
 pre{overflow:auto;background:#eef2f7;padding:8px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
 code{font-size:12px;overflow-wrap:anywhere}
-li{margin-bottom:12px;scroll-margin-top:20px;overflow-wrap:anywhere}
-li:focus{outline:none}
-li.here>b:first-child{background:#ffe58a;border-radius:4px;box-shadow:0 0 0 4px #ffe58a}
+li{margin-bottom:12px;overflow-wrap:anywhere}
 
 /* Map: words sit on the drawing, at places given as shares of it */
 .map{overflow-x:auto}
@@ -44,8 +42,6 @@ li.here>b:first-child{background:#ffe58a;border-radius:4px;box-shadow:0 0 0 4px 
 .st:has(small) .ico{align-self:flex-start;margin-top:4px}
 .say{flex:1;min-width:0}
 .say small{display:flex;gap:6px;font-size:12.5px;margin-top:3px}
-.how{flex:none;padding:6px 8px;font-size:13px;color:var(--ink);text-underline-offset:3px;text-decoration-color:#9aa9b8;border-radius:8px}
-.how:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
 .side .line{max-width:220px}
 .side .code{grid-row:3;align-self:start;margin:10px 0 0}
 
@@ -86,7 +82,7 @@ li.here>b:first-child{background:#ffe58a;border-radius:4px;box-shadow:0 0 0 4px 
 .code.failed .said{display:none}
 .code.failed .hint{display:block}
 .code.instant,.code.instant *{transition:none!important}
-@media(hover:hover) and (pointer:fine){.code:hover .copy{opacity:1}.code:not(.done) .copy:hover{background:#fff;color:var(--ink)}.how:hover{text-decoration-color:currentColor}}
+@media(hover:hover) and (pointer:fine){.code:hover .copy{opacity:1}.code:not(.done) .copy:hover{background:#fff;color:var(--ink)}}
 @media(hover:none){.copy{opacity:1}}
 @media(max-width:620px){header{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){.copy,.copy svg,.said{transform:none!important;filter:none!important}.code.done .pill,.copy .tick path,.code.done .tick path{transition-duration:0s;transition-delay:0s}}
@@ -112,7 +108,8 @@ COPY_JS = """
   };
   const copy = async (button, instant) => {
     const code = button.closest('.code'), pre = code.querySelector('pre');
-    const ok = await write(pre.textContent);
+    const text = pre.textContent, ok = await write(text);
+    if (pre.textContent !== text) return;  // Ticks changed meanwhile, so "Copied" would be wrong.
     clearTimeout(timers.get(code));
     show(code, ok, instant);
     const label = button.dataset.label ??= button.getAttribute('aria-label');
@@ -123,17 +120,9 @@ COPY_JS = """
       code.classList.remove('done', 'failed'); button.setAttribute('aria-label', label); said.textContent = '';
     }, ok ? 1500 : 4000));
   };
-  const explain = (event, link) => {
-    const step = document.querySelector(link.getAttribute('href')); if (!step) return;
-    event.preventDefault();
-    step.closest('details').open = true;
-    document.querySelectorAll('li.here').forEach(old => old.classList.remove('here'));
-    step.classList.add('here');
-    step.focus({ preventScroll: true }); step.scrollIntoView();
-  };
   document.addEventListener('click', event => {
-    const button = event.target.closest('.copy'), link = event.target.closest('.how');
-    if (button) copy(button, event.detail === 0); else if (link) explain(event, link);
+    const button = event.target.closest('.copy');
+    if (button) copy(button, event.detail === 0);
   });
 })();
 """
@@ -152,6 +141,8 @@ LIVE_JS = """
       const saved = JSON.parse(get(key)); if (!saved) return;
       details.forEach(d => { d.open = saved.open[d.id] ?? d.open; });
       map.scrollLeft = saved.x ?? 0; scrollTo(0, saved.y);
+      window.tcClean?.focus(saved.focus ?? null);
+      set(key, JSON.stringify({ ...saved, focus: null }));
     } catch (e) {}
   };
   restore();
@@ -179,6 +170,9 @@ LIVE_JS = """
   addEventListener('contextmenu', () => { dragging = false; holdUntil = Date.now() + 10000; });
   addEventListener('copy', () => { holdUntil = Date.now() + 3000; });
   addEventListener('click', e => { if (e.target.closest?.('.copy')) usedUntil = Date.now() + 3000; });
+  // A reload between pressing and releasing a key would lose the tick; after one, the next is likely.
+  for (const kind of ['change', 'keydown'])
+    addEventListener(kind, e => { if (e.target.closest?.('#clean')) usedUntil = Date.now() + 3000; });
   document.addEventListener('selectionchange', tell);
 
   let wanted = null, waiting = 0;
@@ -188,7 +182,7 @@ LIVE_JS = """
     if (busy()) { waiting = setTimeout(reload, 1000); return; }
     // At most one reload for each new stamp, even if the page and the small file never agree.
     if (!set(seen, wanted) && performance.now() < seconds * 1000) { waiting = setTimeout(reload, 1000); return; }
-    set(key, JSON.stringify({ y: scrollY, x: map.scrollLeft, open: Object.fromEntries(details.map(d => [d.id, d.open])) }));
+    set(key, JSON.stringify({ y: scrollY, x: map.scrollLeft, focus: window.tcClean?.focused() ?? null, open: Object.fromEntries(details.map(d => [d.id, d.open])) }));
     location.reload();
   };
   const showChecked = when => {

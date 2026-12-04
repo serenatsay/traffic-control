@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from html import escape
 
 CHAT, TERMINAL = "chat", "term"
-MAIN, QUEUE, COMMIT, CHECK, DELETE = "main", "queue", "commit", "check", "delete"
+MAIN, QUEUE, COMMIT, CHECK = "main", "queue", "commit", "check"
 
 LABELS = {CHAT: "Paste into that branch's chat", TERMINAL: "Terminal"}
 SHAPES = {CHAT: "M20 4.5H4v12h4.5V20l4.5-3.5h7z", TERMINAL: "M5 7l5 5-5 5M12.5 17.5H19"}

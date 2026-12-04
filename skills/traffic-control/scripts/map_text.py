@@ -15,6 +15,14 @@ def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def count_line(plane: dict) -> str:
+    ahead, behind = plane.get("ahead"), plane.get("behind")
+    if ahead is None or behind is None:
+        return "Could not count its commits"
+    parts = [*([f"{ahead} new"] if ahead else []), *([f"missing {behind} from main"] if behind else [])]
+    return " \u00b7 ".join(parts) or "No new commits"
+
+
 def short(text: str, limit: int) -> str:
     return escape(clip(text, limit))
 

@@ -314,7 +314,7 @@ class WriteTests(RepoCase):
         for heads, expected in ((tc.remote_heads(self.repo), 1), (None, 0)):
             page = tc.write_dashboard(self.repo, tc.common_git_dir(self.repo), heads=heads).read_text(encoding="utf-8")
             self.assertEqual(page.count("Uploaded to GitHub, but not in main yet"), expected)
-            self.assertIn("safe to delete &nbsp; ☁️ uploaded to GitHub</p>", page)
+            self.assertIn("its work is in main on GitHub &nbsp; ☁️ uploaded to GitHub</p>", page)
 
 
 def draw(target: str = "main", **extra) -> str:
@@ -346,8 +346,8 @@ class DrawTests(unittest.TestCase):
     def test_note_makes_room_for_itself(self) -> None:
         for extra in ({}, {"behind": 2}):
             planes = [{"name": "T", "ahead": 1, "behind": 0, "missing": False, "unsaved": 0, "safe": False, "overlaps": {}, **extra}]
-            plain = map_diagram.status_height(planes[0], "main", False)
-            self.assertGreater(map_diagram.status_height({**planes[0], "uploaded": (1, 1)}, "main", False), plain)
+            plain = map_diagram.status_height(planes[0], "main")
+            self.assertGreater(map_diagram.status_height({**planes[0], "uploaded": (1, 1)}, "main"), plain)
 
     def test_no_line_changes_nothing(self) -> None:
         before = draw()

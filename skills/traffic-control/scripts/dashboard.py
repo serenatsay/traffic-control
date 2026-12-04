@@ -12,8 +12,10 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+import map_clean
 import next_actions
 from map_assets import COPY_JS, CSS, LIVE_JS
+from map_clean_assets import CLEAN_CSS, CLEAN_JS
 from map_diagram import checked_text, diagram, upload_note  # noqa: F401  (used through this module)
 from map_steps import build_steps, can_queue, merge_rank, queued, step_list
 from map_text import clean, width  # noqa: F401
@@ -78,10 +80,12 @@ def collect(
     chats: dict[str, list[dict]] | None = None,
 ) -> dict:
     by_branch = {task["branch"]: task for task in tasks.values()}
-    remote = run(root, "rev-list", "--left-right", "--count", f"origin/{target}...{target}").split()
+    # Full names, so a branch that happens to be called origin/main is never mistaken for GitHub's main.
+    local_ref, remote_ref = f"refs/heads/{target}", f"refs/remotes/origin/{target}"
+    remote = run(root, "rev-list", "--left-right", "--count", f"{remote_ref}...{local_ref}").split()
     # A local main that is only behind would count GitHub's commits as each task's own.
     stale = len(remote) == 2 and int(remote[0]) > 0 and int(remote[1]) == 0
-    base = f"origin/{target}" if stale else target
+    base, base_ref = (f"origin/{target}", remote_ref) if stale else (target, local_ref)
     planes = []
     for tree in trees:
         folder = Path(tree["worktree"])
@@ -95,14 +99,14 @@ def collect(
             unsaved.update(names(folder, "ls-files", "--others", "--exclude-standard"))
             deleted.update(names(folder, "diff", "--name-only", "--diff-filter=D", "HEAD"))
         head = tree.get("HEAD", "")
-        counts = run(root, "rev-list", "--left-right", "--count", f"{base}...{head}").split()
+        counts = run(root, "rev-list", "--left-right", "--count", f"{base_ref}...{head}").split()
         behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (None, None)
-        committed = set(names(root, "diff", "--name-only", f"{base}...{head}"))
+        committed = set(names(root, "diff", "--name-only", f"{base_ref}...{head}"))
         # "-" marks a commit whose same change is already in base under another commit.
-        cherry = lines(root, "cherry", base, head) if ahead else []
+        cherry = lines(root, "cherry", base_ref, head) if ahead else []
         task = by_branch.get(branch, {})
         summary = task.get("handoff") or "; ".join(
-            lines(root, "log", "--no-merges", "--format=%s", "-2", f"{base}..{head}")
+            lines(root, "log", "--no-merges", "--format=%s", "-2", f"{base_ref}..{head}")
         ) or "No new commits"
         # Safe only if the branch really had its own commits (a new, empty branch did
         # not), GitHub's main holds all of them, and nothing is waiting in the folder.
@@ -137,7 +141,11 @@ def collect(
         }
     # Suggested order: committed and saved work only, least overlap and smallest first.
     queue = sorted(filter(can_queue, flying), key=merge_rank)
+    import clean_check
+
+    finished = clean_check.survey(root, tasks, trees, target, base_ref, flying, chats or {})
     return {
+        **finished,
         "base": base,
         "root": trees[0]["worktree"],
         "project": Path(trees[0]["worktree"]).name,
@@ -171,7 +179,10 @@ def next_step(data: dict) -> str:
     copied = next(iter(next_actions.copied_commits(data["planes"])), None)
     if copied:
         return f'Ask the chat for "{clean(copied["name"])}" to confirm nothing is left to add'
-    return "Nothing waiting. Start something new"
+    ready, held = map_clean.groups(data)
+    if ready:
+        return "Nothing waiting in your folders. Clean up finished branches below, or start something new"
+    return f"Nothing waiting{' in your folders' if held or data.get('loose') else ''}. Start something new"
 
 
 COMMANDS = [
@@ -184,6 +195,7 @@ COMMANDS = [
     ('preview "Name"', "Try the task in your browser (--stop to end)"),
     ('merge "Name"', "Check whether a task can be added to main"),
     ('merge "Name" --apply', "Add to main on your Mac (not sent to GitHub)"),
+    ("clean", "Delete finished branches (asks first)"),
     ("map", "Open this picture, updating live"),
     ("map stop", "Stop the live updates"),
 ]
@@ -199,7 +211,7 @@ def command_list() -> str:
 KEY = (
     "<p><b>Key:</b> \u2460 numbers = suggested order for adding to main (\u2013 = nothing to add yet) &nbsp; \u2705 ready to test"
     " &nbsp; \U0001f504 needs newer changes from main &nbsp; \u26a0\ufe0f edits the same files as another task, or may be a copy of other work"
-    " &nbsp; \u270f\ufe0f not committed yet &nbsp; \U0001f4a4 no new work, or already in main as a separate copy &nbsp; \u2754 could not be checked &nbsp; \U0001f9f9 safe to delete"
+    " &nbsp; \u270f\ufe0f not committed yet &nbsp; \U0001f4a4 no new work, or already in main as a separate copy &nbsp; \u2754 could not be checked &nbsp; \U0001f9f9 finished: its work is in main on GitHub"
     " &nbsp; \u2601\ufe0f uploaded to GitHub</p>"
     "<p>A <b>commit</b> is a saved checkpoint. <b>new</b> = checkpoints only this task has."
     " <b>missing from main</b> = checkpoints on main this task doesn't have yet.</p>"
@@ -239,16 +251,19 @@ def render(data: dict, now: datetime, mark: str) -> str:
     empty = "" if data["planes"] else "<p>No tasks in separate folders yet.</p>"
     seconds = data.get("refresh")
     live = f' data-stamp="{mark}" data-seconds="{seconds}"' if seconds else ""
-    script = f"<script>{COPY_JS}{LIVE_JS if seconds else ''}</script>"
+    ready, held = map_clean.groups(data)
+    script = f"<script>{COPY_JS}{CLEAN_JS if ready else ''}{LIVE_JS if seconds else ''}</script>"
+    other = bool(ready or held or data.get("loose"))
     return f"""<!doctype html><html lang="en"{live}><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Traffic Control: {escape(data['project'])}</title>
-<style>{CSS}</style><main>
+<style>{CSS}{CLEAN_CSS}</style><main>
 <span id="said" class="vh" role="status"></span>
 {header(data, now)}
 <div class="next">DO THIS NEXT: {escape(next_step(data))}</div>
-<div class="map">{diagram(data, steps)}{empty}</div>
-{step_list(steps)}
+<div class="map">{diagram(data, steps)}{empty}{map_clean.link(data)}</div>
+{map_clean.card(data)}{map_clean.loose(data)}
+{step_list(steps, other)}
 {command_list()}
 {sections(data)}
 </main>{script}</html>"""

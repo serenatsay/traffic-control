@@ -136,11 +136,14 @@ class TrafficControlTests(GitFixture):
         self.commit(done, "done.txt", "done\n", "Add the done screen")
         html = Path(self.cli(self.repo, "map", "--once")["path"]).read_text(encoding="utf-8")
         self.assertIn("Add the done screen", html)
-        self.assertNotIn("Safe to delete: this", html)
+        self.assertNotIn('id="clean"', html)
         self.cli(self.repo, "merge", "Done task", "--apply")
         self.git(self.repo, "push", "origin", "main")
         html = Path(self.cli(self.repo, "map", "--once")["path"]).read_text(encoding="utf-8")
-        self.assertEqual(html.count("Safe to delete: this"), 1)
+        self.assertIn('id="clean"', html)
+        self.assertIn("1 finished branch looks ready to delete", html)
+        self.assertIn('value="traffic/done-task"', html)
+        self.assertNotIn('value="traffic/fresh-task"', html)
 
     def test_dashboard_watch_rewrites_a_self_reloading_page_until_interrupted(self) -> None:
         process = subprocess.Popen(

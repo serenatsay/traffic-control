@@ -24,7 +24,7 @@ from urllib.request import urlopen
 
 
 class TrafficError(Exception):
-    pass
+    details: dict[str, Any] = {}  # More for --json, when part of the work was done.
 
 
 def git(path: Path, *args: str, check: bool = True, timeout: int = 60, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -154,9 +154,9 @@ def newest_base(path: Path, base: str, target: str) -> str:
     if not git_ok(path, "show-ref", "--verify", remote):
         return base
     if git_ok(path, "merge-base", "--is-ancestor", local, remote):
-        return f"origin/{target}"
+        return remote
     if git_ok(path, "merge-base", "--is-ancestor", remote, local):
-        return target
+        return local
     raise TrafficError(
         f"Local '{target}' and 'origin/{target}' each have commits the other lacks. "
         f"Bring them together first, or choose one with --base {target} or --base origin/{target}."
@@ -169,9 +169,11 @@ def choose_base(path: Path, requested: str | None) -> tuple[str, str]:
             raise TrafficError(f"Starting point '{requested}' does not exist.")
         base = requested
     else:
-        remote_head = git(path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
-        choices = [remote_head.stdout.strip(), "origin/main", "origin/master", "main", "master"]
-        base = next((name for name in choices if name and git_ok(path, "rev-parse", "--verify", f"{name}^{{commit}}")), "")
+        remote_head = git(path, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", check=False)
+        choices = [remote_head.stdout.strip().removeprefix("refs/remotes/"), "origin/main", "origin/master", "main", "master"]
+        # Full names: a local branch can itself be called origin/main.
+        full = {name: f"refs/remotes/{name}" if name.startswith("origin/") else f"refs/heads/{name}" for name in choices if name}
+        base = next((name for name in full if git_ok(path, "rev-parse", "--verify", f"{full[name]}^{{commit}}")), "")
         if not base:
             raise TrafficError("I could not find the project's main branch. Specify --base BRANCH.")
     target = base.removeprefix("origin/") if base.startswith("origin/") else base
@@ -427,6 +429,26 @@ def link(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
     return {"action": "linked", "branch": branch, "title": title, "app": chat["app"]}
 
 
+def branch_chats(root: Path, data: dict[str, Any]) -> tuple[dict[str, list[dict]], dict[str, list[dict[str, str]]]]:
+    """Each local branch's linked chats, as the map shows them and as they are saved."""
+    use_scripts()
+    import chat_links
+    import chat_names
+
+    refs = git(root, "for-each-ref", "--format=%(refname)", "refs/heads").stdout.split("\n")
+    branches = (ref.removeprefix("refs/heads/") for ref in refs if ref)
+    linked = {branch: found for branch in branches if (found := chat_links.links(data, branch))}
+    names = chat_names.lookup((chat["app"], chat["id"]) for found in linked.values() for chat in found)
+    return {branch: chat_names.named(found, names) for branch, found in linked.items()}, linked
+
+
+def clean(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    use_scripts()
+    import clean_up
+
+    return clean_up.run(sys.modules[__name__], args, root, common)
+
+
 def merge_preflight(root: Path, task: dict[str, Any]) -> dict[str, Any]:
     folder = verify_task_folder(root, task)
     branch = task["branch"]
@@ -444,7 +466,7 @@ def merge_preflight(root: Path, task: dict[str, Any]) -> dict[str, Any]:
         raise TrafficError(f"The '{target}' folder has unsaved changes. I did not touch them.")
     remote_target = f"origin/{target}"
     if git_ok(root, "show-ref", "--verify", f"refs/remotes/{remote_target}"):
-        if not git_ok(root, "merge-base", "--is-ancestor", remote_target, target):
+        if not git_ok(root, "merge-base", "--is-ancestor", f"refs/remotes/{remote_target}", f"refs/heads/{target}"):
             raise TrafficError(f"Local '{target}' is behind or differs from '{remote_target}'. Update it before merging.")
     target_commit = git(root, "rev-parse", target).stdout.strip()
     branch_commit = git(root, "rev-parse", branch).stdout.strip()
@@ -876,17 +898,12 @@ def write_dashboard(
     root: Path, common: Path, refresh: int | None = None, live: dict[str, Any] | None = None, heads: dict[str, str] | None = None,
 ) -> Path:
     use_scripts()
-    import chat_links
-    import chat_names
     import dashboard
 
     trees = worktrees(root)
     with locked_registry(common) as data:
         tasks = dict(data["tasks"])
-        branches = (tree["branch"].removeprefix("refs/heads/") for tree in trees if tree.get("branch"))
-        linked = {branch: found for branch in branches if (found := chat_links.links(data, branch))}
-    names = chat_names.lookup((chat["app"], chat["id"]) for found in linked.values() for chat in found)
-    chats = {branch: chat_names.named(found, names) for branch, found in linked.items()}
+    chats, _ = branch_chats(root, data)
     _, target = choose_base(root, None)
     output = common / "traffic-control-dashboard.html"
     snapshot = dashboard.collect(root, tasks, trees, target, heads, chats)
@@ -990,6 +1007,10 @@ def render(result: dict[str, Any]) -> str:
     if result["action"] == "linked":
         app = {"codex": "Codex", "claude": "Claude"}[result["app"]]
         return f'Linked this {app} chat to "{result["title"]}". Its name will show on the map.'
+    if result["action"] in {"clean_preview", "cleaned"}:
+        import clean_up
+
+        return clean_up.render(result)
     lines = [f"{result['title']} — {result.get('state', 'open')}"]
     if result["action"] in {"created", "adopted", "reused", "resumed", "listed"}:
         lines.append(f"Folder: {result['folder']}")
@@ -1048,6 +1069,11 @@ def parse_args() -> argparse.Namespace:
     merge_parser.add_argument("task", help="Feature name or task ID")
     merge_parser.add_argument("--apply", action="store_true", help="Perform the merge after checks")
 
+    clean_parser = sub.add_parser("clean", help="Show finished branches that can be deleted, or delete them after a yes")
+    clean_parser.add_argument("branches", nargs="*", metavar="branch", help="Branch, task name or task ID (default: every finished one)")
+    clean_parser.add_argument("--apply", action="store_true", help="Delete exactly what the plan showed")
+    clean_parser.add_argument("--plan", help="Plan ID from the list the user agreed to")
+
     preview_parser = sub.add_parser("preview", help="Start, check, or stop a task's local Vite dev server")
     preview_parser.add_argument("task", help="Feature name or task ID")
     preview_mode = preview_parser.add_mutually_exclusive_group()
@@ -1067,11 +1093,11 @@ def main() -> int:
     try:
         root = repo_root(args.repo.resolve())
         common = common_git_dir(root)
-        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "link": link, "merge": merge, "preview": preview, "map": show_map}
+        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "link": link, "merge": merge, "clean": clean, "preview": preview, "map": show_map}
         result = handlers[args.command](args, root, common)
     except TrafficError as exc:
         if args.json:
-            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            print(json.dumps({"error": str(exc), **exc.details}, ensure_ascii=False))
         else:
             print(f"Traffic Control: {exc}", file=sys.stderr)
         return 1

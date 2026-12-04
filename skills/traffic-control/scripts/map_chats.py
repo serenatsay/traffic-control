@@ -10,6 +10,8 @@ from map_text import line_count
 
 INDENT = 20  # The bubble and the gap after it.
 TITLE_ROWS = 2
+FOLDER = "M3 6.5h6l2 2.5h10v10.5H3z"
+NO_BRANCH, NO_BRANCH_WORDS = "(no branch)", "Folder with no branch"
 
 
 def primary(plane: dict) -> dict | None:
@@ -29,19 +31,44 @@ def words(plane: dict) -> tuple[str, str]:
     chat = primary(plane)
     if not chat:
         return "", "Chat not linked"
-    app, others = APPS[chat["app"]], len(plane["chats"]) - 1
+    others = len(plane["chats"]) - 1
     extras = [*(["archived"] if chat["archived"] else []), *([f"{others} more chat{'s' if others > 1 else ''}"] if others else [])]
     if chat["title"]:
-        return chat["title"], " · ".join([app, *extras])
-    return "", "\n".join([f"{app} chat (name not found)", *([" · ".join(extras)] if extras else [])])
+        return chat["title"], " · ".join(extras)
+    return "", "\n".join(["Chat name not found", *([" · ".join(extras)] if extras else [])])
+
+
+def app_hint(chat: dict) -> str:
+    """The chat's name and app, for hovering."""
+    app = APPS[chat["app"]]
+    return f"{chat['title']} ({app})" if chat["title"] else f"{app} chat"
+
+
+def spot_line(plane: dict) -> str:
+    """Only a folder on no branch needs a word about where it is."""
+    if plane.get("branch") != NO_BRANCH:
+        return ""
+    return (
+        f'<span class="talk spot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{FOLDER}"/></svg>'
+        f'<span><span class="chat-app">{NO_BRANCH_WORDS}</span></span></span>'
+    )
+
+
+def spot_height(plane: dict, room: float) -> int:
+    """Pixels, at most, for spot_line."""
+    return 3 + 17 * line_count(NO_BRANCH_WORDS, 12, room - INDENT) if plane.get("branch") == NO_BRANCH else 0
 
 
 def chat_line(plane: dict) -> str:
     title, small = words(plane)
-    name = f'<span class="chat-name" title="{escape(title)}">{escape(title, quote=False)}</span>' if title else ""
-    rest = "".join(f'<span class="chat-app">{row}</span>' for row in small.split("\n"))
+    chat = primary(plane)
+    hint = f' title="{escape(app_hint(chat))}"' if chat else ""
+    name = f'<span class="chat-name"{hint}>{escape(title, quote=False)}</span>' if title else ""
+    rest = "".join(
+        f'<span class="chat-app"{"" if title or number else hint}>{row}</span>' for number, row in enumerate(small.split("\n")) if row
+    )
     return (
-        f'<span class="talk{"" if primary(plane) else " none"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{SHAPES[CHAT]}"/></svg>'
+        f'<span class="talk{"" if chat else " none"}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{SHAPES[CHAT]}"/></svg>'
         f"<span>{name}{rest}</span></span>"
     )
 
@@ -51,4 +78,4 @@ def chat_height(plane: dict, room: float) -> int:
     title, small = words(plane)
     inner = room - INDENT
     titles = min(TITLE_ROWS, line_count(title, 13, inner)) if title else 0
-    return 3 + 17 * (titles + sum(line_count(row, 12, inner) for row in small.split("\n")))
+    return 3 + 17 * (titles + sum(line_count(row, 12, inner) for row in small.split("\n") if row))

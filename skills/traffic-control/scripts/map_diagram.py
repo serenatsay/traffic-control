@@ -7,9 +7,10 @@ from math import ceil
 
 import next_actions
 from map_boxes import MAIN, TERMINAL, Step, copy_box
-from map_chats import chat_height, chat_line
-from map_steps import build_steps, delete_number, map_box, message_owner, queued, waiting_on_main
-from map_text import clean, clip, fit, line_count, width
+from map_chats import chat_height, chat_line, spot_height, spot_line
+from map_clean import on_map
+from map_steps import build_steps, map_box, message_owner, queued, waiting_on_main
+from map_text import clean, clip, count_line, fit, line_count, width
 
 
 def remote_sentence(data: dict) -> str:
@@ -150,25 +151,17 @@ def units(pixels: float) -> int:
     return ceil(pixels / SCALE)
 
 
-def count_line(plane: dict) -> str:
-    ahead, behind = plane["ahead"], plane["behind"]
-    if ahead is None or behind is None:
-        return "Could not count its commits"
-    parts = [*([f"{ahead} new"] if ahead else []), *([f"missing {behind} from main"] if behind else [])]
-    return " \u00b7 ".join(parts) or "No new commits"
-
-
 def name_height(plane: dict) -> int:
     rows = line_count(plane["name"], 15.8, NAME_ROOM * SCALE)
     counts = line_count(count_line(plane), 13, NAME_ROOM * SCALE)
-    return units(19 * rows + chat_height(plane, NAME_ROOM * SCALE) + 3 + 18 * counts)
+    return units(19 * rows + spot_height(plane, NAME_ROOM * SCALE) + chat_height(plane, NAME_ROOM * SCALE) + 3 + 18 * counts)
 
 
-def status_height(plane: dict, target: str, has_link: bool, owner: str = "") -> int:
+def status_height(plane: dict, target: str, owner: str = "") -> int:
     room = STATUS_ROOM * SCALE - 51  # Padding, icon and the gap after it.
-    rows = line_count(status(plane, target, owner)[2], 14, room - (54 if has_link else 0))
+    rows = line_count(status(plane, target, owner)[2], 14, room)
     note = upload_note(plane, target)
-    notes = line_count(note, 12.5, room - 24 - (54 if has_link else 0)) if note else 0
+    notes = line_count(note, 12.5, room - 24) if note else 0
     return units(max(46, 18 + 19 * rows + (3 + 17 * notes if notes else 0)))
 
 
@@ -230,7 +223,7 @@ def row_tops(planes: list[dict], steps: list[Step], target: str, start: int) -> 
     centres: list[int] = []
     below = 0
     for plane in planes:
-        pill = status_height(plane, target, delete_number(steps, plane) is not None, message_owner(steps, plane))
+        pill = status_height(plane, target, message_owner(steps, plane))
         half = ceil(max(name_height(plane), pill, 34) / 2)
         if centres:
             y = max(centres[-1] + ROW_STEP, centres[-1] + below + ROW_GAP + half)
@@ -265,15 +258,13 @@ def row_words(plane: dict, steps: list[Step], target: str, number: int, spot: tu
     turn = f'<span class="vh">Number {number} in the order: </span>' if number else ""
     note = upload_note(plane, target)
     small = f"<small><span>\u2601\ufe0f</span><span>{note}</span></small>" if note else ""
-    number_of_step = delete_number(steps, plane)
-    how = f'<a class="how" href="#step-{number_of_step}" aria-label="{escape("How to delete " + name)}">How</a>' if number_of_step else ""
     box = map_box(steps, plane)
     hint = f"{name}: {clean(plane['folder'])}"
     return (
         f'<div class="name" style="{place(NAME_X, *spot)}" title="{escape(hint)}">'
-        f'{turn}<b>{escape(name)}</b>{chat_line(plane)}<span class="counts">{count_line(plane)}</span></div>'
+        f'{turn}<b>{escape(name)}</b>{spot_line(plane)}{chat_line(plane)}<span class="counts">{count_line(plane)}</span></div>'
         f'<div class="side" style="{place(STATUS_X, *spot)}"><div class="st" style="--c:{colour}22">'
-        f'<span class="ico" aria-hidden="true">{icon}</span><span class="say">{escape(sentence, quote=False)}{small}</span>{how}</div>'
+        f'<span class="ico" aria-hidden="true">{icon}</span><span class="say">{escape(sentence, quote=False)}{small}</span></div>'
         f'{copy_box(box, "on-map") if box else ""}</div>'
     )
 
@@ -282,7 +273,7 @@ def diagram(data: dict, steps: list[Step] | None = None) -> str:
     target, live = data["target"], data.get("live")
     steps = build_steps(data) if steps is None else steps
     queue = queued(data)
-    waiting = [p for p in data["planes"] if all(p is not q for q in queue)]
+    waiting = [p for p in on_map(data) if all(p is not q for q in queue)]
     planes = [*queue, *waiting]
     words, start = under_main(data, steps)
     centres, height = row_tops(planes, steps, target, start)

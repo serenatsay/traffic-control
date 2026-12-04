@@ -244,15 +244,15 @@ class ShowTests(unittest.TestCase):
     def test_name_column(self) -> None:
         for chats, expected in (
             ((), "Chat not linked"),
-            ((chat(),), "Fix checkout dates | Codex"), ((chat(app="claude", archived=None),), "Fix checkout dates | Claude"),
-            ((chat(archived=True),), "Fix checkout dates | Codex · archived"),
-            ((chat("Old"), chat()), "Fix checkout dates | Codex · 1 more chat"),
-            ((chat("Old"), chat("Older"), chat()), "Fix checkout dates | Codex · 2 more chats"),
-            ((chat(), chat("New", archived=True)), "Fix checkout dates | Codex · 1 more chat"),
-            ((chat("Old", archived=True), chat("New", archived=True)), "New | Codex · archived · 1 more chat"),
-            ((chat(""),), "Codex chat (name not found)"), ((chat("", "claude"),), "Claude chat (name not found)"),
-            ((chat("Old"), chat("")), "Codex chat (name not found) | 1 more chat"),
-            ((chat("", archived=True),), "Codex chat (name not found) | archived"),
+            ((chat(),), "Fix checkout dates"), ((chat(app="claude", archived=None),), "Fix checkout dates"),
+            ((chat(archived=True),), "Fix checkout dates | archived"),
+            ((chat("Old"), chat()), "Fix checkout dates | 1 more chat"),
+            ((chat("Old"), chat("Older"), chat()), "Fix checkout dates | 2 more chats"),
+            ((chat(), chat("New", archived=True)), "Fix checkout dates | 1 more chat"),
+            ((chat("Old", archived=True), chat("New", archived=True)), "New | archived · 1 more chat"),
+            ((chat(""),), "Chat name not found"), ((chat("", "claude"),), "Chat name not found"),
+            ((chat("Old"), chat("")), "Chat name not found | 1 more chat"),
+            ((chat("", archived=True),), "Chat name not found | archived"),
         ):
             with self.subTest(chats=chats):
                 self.assertEqual(column(*chats), expected)
@@ -262,7 +262,7 @@ class ShowTests(unittest.TestCase):
         html = map_diagram.diagram(project(plane("a", chats=[chat(title)])))
         self.assertLess(html.index("<b>a</b>"), html.index('class="talk'))
         self.assertLess(html.index('class="talk'), html.index('class="counts"'))
-        self.assertIn(f'title="{dashboard.escape(title)}"', html)
+        self.assertIn(f'title="{dashboard.escape(title)} (Codex)"', html)
         self.assertNotIn("Long <b>", html)
 
     def where(self, *chats: dict, **extra) -> list[str]:
@@ -282,13 +282,14 @@ class ShowTests(unittest.TestCase):
         self.assertEqual(html.count("Paste into chat: <b>Chat a</b>"), 1)
         self.assertNotIn("Paste into chat: <b>Chat b</b>", html)
 
-    def test_terminal_boxes_are_unchanged(self) -> None:
-        self.assertEqual(self.where(chat(), ahead=0, safe=True), ["Terminal"])
+    def test_finished_branches_have_no_box(self) -> None:
+        self.assertEqual(self.where(chat(), ahead=0, safe=True), [])
 
     def test_rows_make_room(self) -> None:
         height = lambda *chats: map_diagram.name_height(plane("a", chats=list(chats)))  # noqa: E731
         self.assertGreater(height(), map_diagram.units(19 + 3 + 18))
-        self.assertGreater(height(chat()), height())
+        self.assertEqual(height(chat()), height())
+        self.assertGreater(height(chat(archived=True)), height(chat()))
         self.assertGreater(height(chat("long title " * 8)), height(chat()))
         self.assertEqual(height(chat("long title " * 8)), height(chat("移动端仓库" * 24)))
 

@@ -46,9 +46,6 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual((page.read_text(), other.read_text()), ("ours", "theirs"))
             self.assertEqual(len(list(Path(folder).iterdir())), 2)
 
-    def test_delete_stops_if_the_folder_could_not_be_removed(self) -> None:
-        self.assertIn("&amp;&amp;", dashboard.page(project(plane("a", safe=True))))
-
 
 class StampTests(unittest.TestCase):
     def test_time_alone_never_changes_it(self) -> None:

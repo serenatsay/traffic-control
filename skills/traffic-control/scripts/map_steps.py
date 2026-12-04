@@ -6,7 +6,7 @@ import shlex
 from html import escape
 
 import next_actions
-from map_boxes import CHAT, CHECK, COMMIT, DELETE, MAIN, QUEUE, TERMINAL, Box, Step, copy_box
+from map_boxes import CHAT, CHECK, COMMIT, MAIN, QUEUE, TERMINAL, Box, Step, copy_box
 from map_chats import paste_title
 
 
@@ -68,23 +68,12 @@ def queue_step(plane: dict, position: int, target: str) -> Step:
     return Step(QUEUE, f"<b>{escape(plane['name'])}</b>.{later}", Box(CHAT, message, plane["name"], chat=paste_title(plane)), after, plane["folder"])
 
 
-def delete_step(plane: dict, root: str) -> Step:
-    project = shlex.quote(root)
-    commands = f"git -C {project} worktree remove {shlex.quote(plane['folder'])} &&\ngit -C {project} branch -d {shlex.quote(plane['branch'])}"
-    before = (
-        f"<b>Optional: delete {escape(plane['name'])}.</b> First close its chats. Copy out any private settings files "
-        "(such as .env), because deleting the folder removes them. Then run:"
-    )
-    return Step(DELETE, before, Box(TERMINAL, commands, f"deleting {plane['name']}"), "If you see an error, do not force it.", plane["folder"])
-
-
 def build_steps(data: dict) -> list[Step]:
     """Everything to do, in order. Nothing here is run for the user."""
     return [
         *main_steps(data),
         *(queue_step(plane, position, data["target"]) for position, plane in enumerate(queued(data))),
         *next_actions.steps(data),
-        *(delete_step(plane, data["root"]) for plane in data["planes"] if plane["safe"]),
     ]
 
 
@@ -110,16 +99,12 @@ def message_owner(steps: list[Step], plane: dict) -> str:
     return next((step.box.subject for step in steps if step.box and plane["folder"] in step.shared), "")
 
 
-def delete_number(steps: list[Step], plane: dict) -> int | None:
-    """Which step explains how to delete this task, counting from 1."""
-    return next((n for n, step in enumerate(steps, 1) if step.kind == DELETE and step.folder == plane["folder"]), None)
-
-
-def step_list(steps: list[Step]) -> str:
+def step_list(steps: list[Step], other: bool = False) -> str:
+    """other: there is something else on the page that could be done."""
     if not steps:
-        return '<p class="card" id="steps">Nothing to do right now.</p>'
+        return f'<p class="card" id="steps">{"No steps" if other else "Nothing to do"} right now.</p>'
     items = "".join(
-        f'<li id="step-{n}" tabindex="-1">{step.before}{copy_box(step.box) if step.box else ""}{step.after}</li>'
+        f'<li id="step-{n}">{step.before}{copy_box(step.box) if step.box else ""}{step.after}</li>'
         for n, step in enumerate(steps, 1)
     )
     title = "1 step" if len(steps) == 1 else f"All {len(steps)} steps, in order"

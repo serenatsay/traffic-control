@@ -174,7 +174,7 @@ class StatusTest(unittest.TestCase):
             edge = start
             for task, y in zip(tasks, centres, strict=True):
                 owner = map_steps.message_owner(steps, task)
-                half = map_diagram.status_height(task, "main", False, owner) / 2
+                half = map_diagram.status_height(task, "main", owner) / 2
                 names = map_diagram.name_height(task) / 2
                 self.assertGreater(y - max(half, names), edge)
                 box = map_steps.map_box(steps, task)

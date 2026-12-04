@@ -126,7 +126,6 @@ class RowTests(unittest.TestCase):
     def test_status_box_is_html_with_the_whole_sentence(self) -> None:
         html = map_diagram.diagram(project(plane("gone", ahead=0, safe=True)))
         self.assertIn("Safe to delete: this work is already on GitHub", html)
-        self.assertIn('href="#step-1"', html)
         self.assertNotIn("foreignObject", html)
         self.assertGreater(html.index("Safe to delete"), html.index("</svg>"))
         self.assertIn('role="img"', html)
@@ -146,8 +145,7 @@ class RowTests(unittest.TestCase):
                 centres, height = map_diagram.row_tops(rows, steps, target, start)
                 edge = start
                 for p, y in zip(rows, centres, strict=True):
-                    link = map_steps.delete_number(steps, p) is not None
-                    pill = map_diagram.status_height(p, target, link) / 2
+                    pill = map_diagram.status_height(p, target) / 2
                     names = map_diagram.name_height(p) / 2
                     self.assertGreaterEqual(y - max(pill, names), edge)
                     box = map_steps.map_box(steps, p)
@@ -237,7 +235,7 @@ class CopyTests(unittest.TestCase):
             self.assertEqual(texts(map_steps.copy_box(map_steps.Box("term", text, "x"))), [text])
 
     def test_strips_never_guess_a_chat(self) -> None:
-        html = dashboard.page(project(plane("a"), plane("z", ahead=0, safe=True)))
+        html = dashboard.page(behind(plane("a")))
         self.assertEqual(set(re.findall(r'<span class="where">([^<]+)<', html)), {"Paste into that branch's chat", "Terminal"})
         for gone in ("data-chat", "MOCKUP"):
             self.assertNotIn(gone, html)
@@ -263,12 +261,9 @@ class PageTests(unittest.TestCase):
         self.assertIsNone(title(project()))
         self.assertIn('<p class="card" id="steps">Nothing to do right now.</p>', dashboard.page(project()))
 
-    def test_steps_are_numbered_and_how_points_at_the_right_one(self) -> None:
-        html = dashboard.page(project(plane("a"), plane("z", ahead=0, safe=True), plane("y", ahead=0, safe=True)))
-        self.assertEqual(re.findall(r'<li id="(step-\d)"', html), ["step-1", "step-2", "step-3"])
-        for number, name in ((2, "z"), (3, "y")):
-            self.assertIn(f'href="#step-{number}" aria-label="How to delete {name}"', html)
-            self.assertIn(f'<li id="step-{number}" tabindex="-1"><b>Optional: delete {name}.', html)
+    def test_steps_are_numbered_and_finished_branches_add_none(self) -> None:
+        html = dashboard.page(project(plane("a"), plane("z", ahead=0, safe=True), plane("b")))
+        self.assertEqual(re.findall(r'<li id="(step-\d)"', html), ["step-1", "step-2"])
 
     def test_sections(self) -> None:
         html = dashboard.page(project(plane("a")))
