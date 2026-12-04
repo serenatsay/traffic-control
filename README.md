@@ -37,6 +37,8 @@ When you have finished branches lying around, say:
 
 It lists the finished branches and their folders, says which ones it is keeping and why, and deletes them only after you say yes to that list. Branches on GitHub, your main branch and your chats are not touched. To choose some, name them: `clean "Grammar quiz"`.
 
+When several chats work at once, only one of them brings work together: you ask one chat to take that role (it runs `integrate --claim`), and only it merges, updates main on GitHub and releases. If nobody has the role yet, the first chat to complete a merge takes it. Other chats commit on their own branch and finish with `report`, which lists the files they changed and which other tasks change the same files. Say `integrate` to see which chat holds the role.
+
 Traffic Control does not require a coordinator chat or a dashboard. It does not use or show the contents of other conversations. Use a handoff note when moving work from one conversation to another.
 
 ## Dashboard
@@ -90,6 +92,8 @@ python3 skills/traffic-control/scripts/traffic_control.py resume "Grammar quiz"
 python3 skills/traffic-control/scripts/traffic_control.py link "Grammar quiz"   # only from inside a chat
 python3 skills/traffic-control/scripts/traffic_control.py preview "Grammar quiz"
 python3 skills/traffic-control/scripts/traffic_control.py preview "Grammar quiz" --stop
+python3 skills/traffic-control/scripts/traffic_control.py report "Grammar quiz"   # files changed and shared with other tasks
+python3 skills/traffic-control/scripts/traffic_control.py integrate              # which chat merges and releases
 python3 skills/traffic-control/scripts/traffic_control.py merge "Grammar quiz"
 python3 skills/traffic-control/scripts/traffic_control.py clean   # lists only
 ```

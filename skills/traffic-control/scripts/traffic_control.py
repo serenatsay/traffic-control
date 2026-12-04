@@ -255,6 +255,40 @@ def verify_task_folder(root: Path, task: dict[str, Any]) -> Path:
     return folder
 
 
+def this_script() -> Any:
+    """This module, for helpers that cannot import it, even when a test loaded it under another name."""
+    from types import SimpleNamespace
+
+    return sys.modules.get(__name__) or SimpleNamespace(**globals())
+
+
+def with_rules(data: dict[str, Any], key: str, view: dict[str, Any], agent: str | None) -> dict[str, Any]:
+    """The task's result with plain rules for the chat that works on it."""
+    use_scripts()
+    import integration
+
+    title = data["tasks"][key]["title"]
+    shared = sum(task["title"].casefold() == title.casefold() for task in data["tasks"].values()) > 1
+    rules = integration.task_rules(view, key if shared else title, integration.role_of(data, agent))
+    return {**view, "task_rules": rules}
+
+
+def report(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    use_scripts()
+    import task_report
+
+    with locked_registry(common) as data:
+        data = json.loads(json.dumps(data))  # A copy, so the Git work below never holds up other commands.
+    return task_report.build(this_script(), data, root, args.task)
+
+
+def integrate(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    use_scripts()
+    import integration
+
+    return integration.run(this_script(), args, common)
+
+
 def start(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
     title = args.title.strip()
     if not title:
@@ -280,7 +314,7 @@ def start(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
                     changed = True
                 if link_current_chat(data, root, task, args.agent) or changed:
                     save_registry(common, data)
-                return {"action": "reused", **task_view(key, task, root)}
+                return with_rules(data, key, {"action": "reused", **task_view(key, task, root)}, args.agent)
             raise TrafficError("This feature has multiple attempts. Use resume with its task ID.")
         if args.parallel and not matches:
             raise TrafficError("There is no existing task to make a parallel attempt of. Start it normally first.")
@@ -347,7 +381,7 @@ def start(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
         tasks[task_id] = task
         link_current_chat(data, root, task, args.agent)
         save_registry(common, data)
-        return {"action": action, **task_view(task_id, task, root)}
+        return with_rules(data, task_id, {"action": action, **task_view(task_id, task, root)}, args.agent)
 
 
 def resume(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
@@ -360,7 +394,7 @@ def resume(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]
             linked = True
         if linked:
             save_registry(common, data)
-        return {"action": "resumed", **task_view(key, task, root)}
+        return with_rules(data, key, {"action": "resumed", **task_view(key, task, root)}, args.agent)
 
 
 def status(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
@@ -381,13 +415,16 @@ def handoff(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any
         return {"action": "handoff_saved", **task_view(key, task, root)}
 
 
-def link_target(data: dict[str, Any], root: Path, reference: str | None) -> tuple[str, str]:
-    """(branch, name to show) for the link command. Anything unclear is refused."""
+def link_target(data: dict[str, Any], root: Path, reference: str | None, need_folder: bool = True, purpose: str = "link") -> tuple[str, str]:
+    """(branch, name to show) for the link and report commands. Anything unclear is refused."""
     branches = {tree["branch"].removeprefix("refs/heads/") for tree in worktrees(root) if tree.get("branch")}
+    if not need_folder:
+        refs = git(root, "for-each-ref", "--format=%(refname)", "refs/heads").stdout.split("\n")
+        branches |= {ref.removeprefix("refs/heads/") for ref in refs if ref}
     if reference is None:
         branch = title = git(root, "branch", "--show-current").stdout.strip()
         if not branch:
-            raise TrafficError("This folder is not on a branch. Say which task or branch to link.")
+            raise TrafficError(f"This folder is not on a branch. Say which task or branch to {purpose}.")
     else:
         try:
             _, task = get_task(data, reference)
@@ -406,9 +443,11 @@ def link_target(data: dict[str, Any], root: Path, reference: str | None) -> tupl
         title = task["title"] if task else branch
     _, target = choose_base(root, None)
     if branch == target or any(t["branch"] == branch == t["target"] for t in data["tasks"].values()):
-        raise TrafficError(f"'{branch}' is the main branch, so chats are not linked to it. Say which task or branch to link.")
+        why = "so chats are not linked to it" if purpose == "link" else "not a task"
+        raise TrafficError(f"'{branch}' is the main branch, {why}. Say which task or branch to {purpose}.")
     if branch not in branches:
-        raise TrafficError(f"'{title}' has no folder open on its branch '{branch}'. Inspect it before linking.")
+        where = "no folder open on its branch" if need_folder else "no branch called"
+        raise TrafficError(f"'{title}' has {where} '{branch}'. Inspect it before {'linking' if need_folder else 'reporting'}.")
     return branch, title
 
 
@@ -534,78 +573,88 @@ def verify_merge_plan_current(root: Path, task: dict[str, Any], plan: dict[str, 
 
 
 def merge(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
+    use_scripts()
+    import integration
+
     with locked_registry(common) as data:
         key, task = get_task(data, args.task)
-        if args.apply and git_ok(root, "remote", "get-url", "origin"):
-            fetched = git(root, "fetch", "origin", check=False)
-            if fetched.returncode:
-                raise TrafficError("Could not check the latest remote changes. I did not merge anything.")
-        plan = merge_preflight(root, task)
+        # Only the chat that brings work together may merge; checked before anything changes.
+        guard = integration.merge_guard(this_script(), data, os.environ, getattr(args, "agent", None), args.apply)
+        result = merge_task(args, root, common, data, key, task)
+        return {**result, **integration.after_merge(this_script(), common, data, guard, result)}
+
+
+def merge_task(args: argparse.Namespace, root: Path, common: Path, data: dict[str, Any], key: str, task: dict[str, Any]) -> dict[str, Any]:
+    if args.apply and git_ok(root, "remote", "get-url", "origin"):
+        fetched = git(root, "fetch", "origin", check=False)
+        if fetched.returncode:
+            raise TrafficError("Could not check the latest remote changes. I did not merge anything.")
+    plan = merge_preflight(root, task)
+    if args.apply:
+        verify_merge_plan_current(root, task, plan)
+    if plan["already_merged"]:
         if args.apply:
-            verify_merge_plan_current(root, task, plan)
-        if plan["already_merged"]:
-            if args.apply:
-                if plan["reason"] == "changes_already_present":
-                    # Squash merges leave the task branch unrelated to the
-                    # destination's new commit. Join their histories in the
-                    # clean task worktree so later edits to the same lines
-                    # have the correct merge base. Main stays untouched.
-                    needs_alignment = not git_ok(root, "merge-base", "--is-ancestor", plan["target_commit"], plan["branch_commit"])
-                    if needs_alignment:
-                        task_folder = Path(task["folder"])
-                        aligned = git(task_folder, "merge", "--no-ff", "--no-edit", plan["target_commit"], check=False)
-                        if aligned.returncode:
-                            if git_ok(task_folder, "rev-parse", "--verify", "MERGE_HEAD"):
-                                aborted = git(task_folder, "merge", "--abort", check=False)
-                                if aborted.returncode:
-                                    raise TrafficError("Git could not finish or undo alignment of the task branch. Inspect its folder before retrying.")
-                            raise TrafficError("Git could not align the task branch after its squash merge. The destination was not changed.")
-                    aligned_tip = git(root, "rev-parse", task["branch"]).stdout.strip()
-                    aligned_tree = git(root, "rev-parse", f"{aligned_tip}^{{tree}}").stdout.strip()
-                    target_tree = git(root, "rev-parse", f"{plan['target_commit']}^{{tree}}").stdout.strip()
-                    parents = git(root, "rev-list", "--parents", "-n", "1", aligned_tip).stdout.strip().split()
-                    history_matches = (
-                        parents == [aligned_tip, plan["branch_commit"], plan["target_commit"]]
-                        if needs_alignment else aligned_tip == plan["branch_commit"]
-                    )
-                    if not history_matches or aligned_tree != target_tree:
-                        task["state"] = "open"
-                        save_registry(common, data)
-                        raise TrafficError("The task or destination changed while aligning their history. Main was not changed by Traffic Control; the task worktree and its new commits were kept. Run merge again.")
-                else:
-                    aligned_tip = plan["branch_commit"]
-                if (
-                    git(root, "rev-parse", task["target"]).stdout.strip() != plan["target_commit"]
-                    or git(root, "rev-parse", task["branch"]).stdout.strip() != aligned_tip
-                    or git(Path(task["folder"]), "status", "--porcelain").stdout.strip()
-                    or git(Path(plan["target_folder"]), "status", "--porcelain").stdout.strip()
-                ):
+            if plan["reason"] == "changes_already_present":
+                # Squash merges leave the task branch unrelated to the
+                # destination's new commit. Join their histories in the
+                # clean task worktree so later edits to the same lines
+                # have the correct merge base. Main stays untouched.
+                needs_alignment = not git_ok(root, "merge-base", "--is-ancestor", plan["target_commit"], plan["branch_commit"])
+                if needs_alignment:
+                    task_folder = Path(task["folder"])
+                    aligned = git(task_folder, "merge", "--no-ff", "--no-edit", plan["target_commit"], check=False)
+                    if aligned.returncode:
+                        if git_ok(task_folder, "rev-parse", "--verify", "MERGE_HEAD"):
+                            aborted = git(task_folder, "merge", "--abort", check=False)
+                            if aborted.returncode:
+                                raise TrafficError("Git could not finish or undo alignment of the task branch. Inspect its folder before retrying.")
+                        raise TrafficError("Git could not align the task branch after its squash merge. The destination was not changed.")
+                aligned_tip = git(root, "rev-parse", task["branch"]).stdout.strip()
+                aligned_tree = git(root, "rev-parse", f"{aligned_tip}^{{tree}}").stdout.strip()
+                target_tree = git(root, "rev-parse", f"{plan['target_commit']}^{{tree}}").stdout.strip()
+                parents = git(root, "rev-list", "--parents", "-n", "1", aligned_tip).stdout.strip().split()
+                history_matches = (
+                    parents == [aligned_tip, plan["branch_commit"], plan["target_commit"]]
+                    if needs_alignment else aligned_tip == plan["branch_commit"]
+                )
+                if not history_matches or aligned_tree != target_tree:
                     task["state"] = "open"
                     save_registry(common, data)
-                    raise TrafficError("The task or destination changed during reconciliation. Main was not changed by Traffic Control; the task worktree was kept. Run merge again.")
-                task["state"] = "merged"
-                task["merged_commit"] = plan["target_commit"]
-                task["merged_branch_commit"] = aligned_tip
+                    raise TrafficError("The task or destination changed while aligning their history. Main was not changed by Traffic Control; the task worktree and its new commits were kept. Run merge again.")
+            else:
+                aligned_tip = plan["branch_commit"]
+            if (
+                git(root, "rev-parse", task["target"]).stdout.strip() != plan["target_commit"]
+                or git(root, "rev-parse", task["branch"]).stdout.strip() != aligned_tip
+                or git(Path(task["folder"]), "status", "--porcelain").stdout.strip()
+                or git(Path(plan["target_folder"]), "status", "--porcelain").stdout.strip()
+            ):
+                task["state"] = "open"
                 save_registry(common, data)
-                return {"action": "reconciled", **task_view(key, task, root), **plan}
-            return {"action": "already_merged_in_git", **task_view(key, task, root), **plan}
-        if not args.apply:
-            return {"action": "ready_to_merge", **task_view(key, task, root), **plan}
-        destination = Path(plan["target_folder"])
-        before = git(destination, "rev-parse", "HEAD").stdout.strip()
-        result = git(destination, "merge", "--no-ff", "--no-edit", "-m", f"Merge branch '{task['branch']}'", plan["branch_commit"], check=False)
-        if result.returncode:
-            if git_ok(destination, "rev-parse", "--verify", "MERGE_HEAD"):
-                aborted = git(destination, "merge", "--abort", check=False)
-                if aborted.returncode:
-                    raise TrafficError("Git could not finish or undo the merge. Inspect the destination before doing anything else.")
-            raise TrafficError("Git could not complete the merge; the destination was restored to its previous state. Inspect the overlap before retrying.")
-        after = git(destination, "rev-parse", "HEAD").stdout.strip()
-        task["state"] = "merged"
-        task["merged_commit"] = after
-        task["merged_branch_commit"] = plan["branch_commit"]
-        save_registry(common, data)
-        return {"action": "merged", **task_view(key, task, root), "previous_commit": before, "merged_commit": after}
+                raise TrafficError("The task or destination changed during reconciliation. Main was not changed by Traffic Control; the task worktree was kept. Run merge again.")
+            task["state"] = "merged"
+            task["merged_commit"] = plan["target_commit"]
+            task["merged_branch_commit"] = aligned_tip
+            save_registry(common, data)
+            return {"action": "reconciled", **task_view(key, task, root), **plan}
+        return {"action": "already_merged_in_git", **task_view(key, task, root), **plan}
+    if not args.apply:
+        return {"action": "ready_to_merge", **task_view(key, task, root), **plan}
+    destination = Path(plan["target_folder"])
+    before = git(destination, "rev-parse", "HEAD").stdout.strip()
+    result = git(destination, "merge", "--no-ff", "--no-edit", "-m", f"Merge branch '{task['branch']}'", plan["branch_commit"], check=False)
+    if result.returncode:
+        if git_ok(destination, "rev-parse", "--verify", "MERGE_HEAD"):
+            aborted = git(destination, "merge", "--abort", check=False)
+            if aborted.returncode:
+                raise TrafficError("Git could not finish or undo the merge. Inspect the destination before doing anything else.")
+        raise TrafficError("Git could not complete the merge; the destination was restored to its previous state. Inspect the overlap before retrying.")
+    after = git(destination, "rev-parse", "HEAD").stdout.strip()
+    task["state"] = "merged"
+    task["merged_commit"] = after
+    task["merged_branch_commit"] = plan["branch_commit"]
+    save_registry(common, data)
+    return {"action": "merged", **task_view(key, task, root), "previous_commit": before, "merged_commit": after}
 
 
 @contextmanager
@@ -923,13 +972,17 @@ def write_dashboard(
     import dashboard
 
     trees = worktrees(root)
+    import integration
+
     with locked_registry(common) as data:
         tasks = dict(data["tasks"])
+        holder = integration.map_holder(data)  # Before the branches' names, which are looked up together.
     chats = branch_chats(root, data, trees)
     _, target = choose_base(root, None)
     output = common / "traffic-control-dashboard.html"
     snapshot = dashboard.collect(root, tasks, trees, target, heads, chats.shown, chats.loose)
     snapshot["refresh"] = refresh
+    snapshot["integrator"] = holder
     snapshot["live"] = live
     dashboard.save(output, snapshot)
     return output
@@ -1029,6 +1082,14 @@ def render(result: dict[str, Any]) -> str:
     if result["action"] == "linked":
         app = {"codex": "Codex", "claude": "Claude"}[result["app"]]
         return f'Linked this {app} chat to "{result["title"]}". Its name will show on the map.'
+    if result["action"] == "report":
+        import task_report
+
+        return task_report.render(result)
+    if result["action"].startswith("integrator"):
+        import integration
+
+        return integration.render(result)
     if result["action"] in {"clean_preview", "cleaned"}:
         import clean_up
 
@@ -1056,6 +1117,12 @@ def render(result: dict[str, Any]) -> str:
         lines.append("These changes are already on the destination branch.")
     if result.get("handoff"):
         lines.append(f"Handoff: {result['handoff']}")
+    if result.get("task_rules"):
+        lines += ["Rules for the chat working on this task:", *(f"- {rule}" for rule in result["task_rules"])]
+    if result["action"] in {"ready_to_merge", "merged", "reconciled"} or result["action"].startswith("already_merged"):
+        import integration
+
+        lines += integration.merge_lines(result)
     return "\n".join(lines)
 
 
@@ -1091,6 +1158,17 @@ def parse_args() -> argparse.Namespace:
     merge_parser.add_argument("task", help="Feature name or task ID")
     merge_parser.add_argument("--apply", action="store_true", help="Perform the merge after checks")
 
+    report_parser = sub.add_parser("report", help="List a task's changed files and other tasks that change the same files")
+    report_parser.add_argument("task", nargs="?", help="Task name, task ID or branch (default: this folder's branch)")
+
+    integrate_parser = sub.add_parser("integrate", help="Show or change which chat merges and releases")
+    integrate_mode = integrate_parser.add_mutually_exclusive_group()
+    integrate_mode.add_argument("--claim", action="store_true", help="This chat takes the role")
+    integrate_mode.add_argument("--release", action="store_true", help="This chat gives up the role")
+    integrate_parser.add_argument("--take-over", action="store_true", help="With --claim: replace another chat, only after the user says yes")
+    for chat_parser in (merge_parser, integrate_parser):
+        chat_parser.add_argument("--agent", choices=["codex", "claude", "other"], help="Which app this chat is in, if that is unclear")
+
     clean_parser = sub.add_parser("clean", help="Show finished branches that can be deleted, or delete them after a yes")
     clean_parser.add_argument("branches", nargs="*", metavar="branch", help="Branch, task name or task ID (default: every finished one)")
     clean_parser.add_argument("--apply", action="store_true", help="Delete exactly what the plan showed")
@@ -1115,7 +1193,8 @@ def main() -> int:
     try:
         root = repo_root(args.repo.resolve())
         common = common_git_dir(root)
-        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "link": link, "merge": merge, "clean": clean, "preview": preview, "map": show_map}
+        handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "link": link, "merge": merge, "clean": clean, "preview": preview, "map": show_map,
+                    "report": report, "integrate": integrate}
         result = handlers[args.command](args, root, common)
     except TrafficError as exc:
         if args.json:

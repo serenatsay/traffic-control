@@ -12,6 +12,7 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+import integration
 import map_clean
 import next_actions
 import trial_merge
@@ -76,18 +77,53 @@ def uploaded(root: Path, head: str, target: str, heads: dict[str, str], branch: 
     return (int(total) - int(left), int(total)) if total and left else None
 
 
+def base_refs(root: Path, target: str) -> tuple[str, str, list[str]]:
+    """(name, full ref) of the branch tasks are compared with, and how far GitHub's copy is (behind, ahead)."""
+    # Full names, so a branch that happens to be called origin/main is never mistaken for GitHub's main.
+    local_ref, remote_ref = f"refs/heads/{target}", f"refs/remotes/origin/{target}"
+    remote = run(root, "rev-list", "--left-right", "--count", f"{remote_ref}...{local_ref}").split()
+    # A local main that is only behind would count GitHub's commits as each task's own.
+    stale = len(remote) == 2 and int(remote[0]) > 0 and int(remote[1]) == 0
+    return (f"origin/{target}", remote_ref, remote) if stale else (target, local_ref, remote)
+
+
+def folder_changes(folder: Path) -> tuple[set[str], set[str]]:
+    """(uncommitted files, deleted files) in a folder; nothing if it is gone."""
+    if not folder.is_dir():
+        return set(), set()
+    unsaved = {*names(folder, "diff", "--name-only", "HEAD"), *names(folder, "ls-files", "--others", "--exclude-standard")}
+    return unsaved, set(names(folder, "diff", "--name-only", "--diff-filter=D", "HEAD"))
+
+
+def counts(root: Path, base_ref: str, head: str) -> tuple[int | None, int | None]:
+    """(behind, ahead), or Nones if Git cannot say."""
+    found = run(root, "rev-list", "--left-right", "--count", f"{base_ref}...{head}").split()
+    return (int(found[0]), int(found[1])) if len(found) == 2 else (None, None)
+
+
+def branch_files(root: Path, base_ref: str, head: str, ahead: int | None, is_task: bool = True) -> tuple[bool, set[str]]:
+    """(merging would change nothing, committed files a merge would bring in)."""
+    nothing_to_add = bool(ahead) and is_task and trial_merge.adds_nothing(root, base_ref, head)
+    # Edits that a merge would not bring in cannot clash with another task.
+    return nothing_to_add, set() if nothing_to_add else set(names(root, "diff", "--name-only", f"{base_ref}...{head}"))
+
+
+def overlaps(plane: dict, planes: list[dict]) -> dict[str, list[str]]:
+    """Each other task's name, with the files it shares with this one."""
+    return {
+        other["name"]: shared
+        for other in planes
+        if other is not plane and (shared := sorted(set(plane["files"]) & set(other["files"])))
+    }
+
+
 def collect(
     root: Path, tasks: dict, trees: list[dict], target: str, heads: dict[str, str] | None = None,
     chats: dict[str, list[dict]] | None = None, loose_chats: dict[str, list[dict]] | None = None,
 ) -> dict:
     """chats is by branch. loose_chats is by folder, for folders with no branch."""
     by_branch = {task["branch"]: task for task in tasks.values()}
-    # Full names, so a branch that happens to be called origin/main is never mistaken for GitHub's main.
-    local_ref, remote_ref = f"refs/heads/{target}", f"refs/remotes/origin/{target}"
-    remote = run(root, "rev-list", "--left-right", "--count", f"{remote_ref}...{local_ref}").split()
-    # A local main that is only behind would count GitHub's commits as each task's own.
-    stale = len(remote) == 2 and int(remote[0]) > 0 and int(remote[1]) == 0
-    base, base_ref = (f"origin/{target}", remote_ref) if stale else (target, local_ref)
+    base, base_ref, remote = base_refs(root, target)
     planes = []
     for tree in trees:
         folder = Path(tree["worktree"])
@@ -95,17 +131,10 @@ def collect(
         if "bare" in tree:
             continue
         exists = folder.is_dir()
-        unsaved, deleted = set(), set()
-        if exists:
-            unsaved.update(names(folder, "diff", "--name-only", "HEAD"))
-            unsaved.update(names(folder, "ls-files", "--others", "--exclude-standard"))
-            deleted.update(names(folder, "diff", "--name-only", "--diff-filter=D", "HEAD"))
+        unsaved, deleted = folder_changes(folder)
         head = tree.get("HEAD", "")
-        counts = run(root, "rev-list", "--left-right", "--count", f"{base_ref}...{head}").split()
-        behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (None, None)
-        nothing_to_add = bool(ahead) and branch != target and trial_merge.adds_nothing(root, base_ref, head)
-        # Edits that a merge would not bring in cannot clash with another task.
-        committed = set() if nothing_to_add else set(names(root, "diff", "--name-only", f"{base_ref}...{head}"))
+        behind, ahead = counts(root, base_ref, head)
+        nothing_to_add, committed = branch_files(root, base_ref, head, ahead, branch != target)
         # "-" marks a commit whose same change is already in base under another commit.
         cherry = lines(root, "cherry", base_ref, head) if ahead else []
         task = by_branch.get(branch, {})
@@ -139,11 +168,7 @@ def collect(
     next_actions.mark_copies(flying)
     next_actions.mark_committed(flying, root, target, run)
     for plane in flying:
-        plane["overlaps"] = {
-            other["name"]: shared
-            for other in flying
-            if other is not plane and (shared := sorted(set(plane["files"]) & set(other["files"])))
-        }
+        plane["overlaps"] = overlaps(plane, flying)
     # Suggested order: committed and saved work only, least overlap and smallest first.
     queue = sorted(filter(can_queue, flying), key=merge_rank)
     import clean_check
@@ -198,6 +223,8 @@ COMMANDS = [
     ("status", "List your tasks"),
     ('handoff "Name" --note "..."', "Save a note for the next chat"),
     ('preview "Name"', "Try the task in your browser (--stop to end)"),
+    ('report "Name"', "List the files a task changed and which other tasks change them too"),
+    ("integrate", "See which chat merges and releases (--claim to take that role)"),
     ('merge "Name"', "Check whether a task can be added to main"),
     ('merge "Name" --apply', "Add to main on your Mac (not sent to GitHub)"),
     ("clean", "Delete finished branches (asks first)"),
@@ -268,7 +295,7 @@ def render(data: dict, now: datetime, mark: str) -> str:
 <div class="next">DO THIS NEXT: {escape(next_step(data))}</div>
 <div class="map">{diagram(data, steps)}{empty}{map_clean.link(data)}</div>
 {map_clean.card(data)}{map_clean.loose(data)}
-{step_list(steps, other)}
+{integration.map_line(data)}{step_list(steps, other)}
 {command_list()}
 {sections(data)}
 </main>{script}</html>"""
