@@ -27,8 +27,12 @@ def chat(title: str = "Release sync", app: str = "codex", archived: bool = False
     return {"app": app, "title": title, "archived": archived}
 
 
-def cleaning(ready=(), held=(), planes=(), **extra) -> dict:
-    return project(*planes, clean={"ready": list(ready), "held": list(held)}, **extra)
+def cleaning(ready=(), held=(), planes=(), check=(), **extra) -> dict:
+    return project(*planes, clean={"ready": list(ready), "held": list(held), "check": list(check)}, **extra)
+
+
+def copied(branch: str, **extra) -> dict:
+    return item(branch, **{"sha": "abc1234", "ahead": 3, **extra})
 
 
 def values(html: str) -> list[str]:
@@ -133,8 +137,8 @@ class CardTests(unittest.TestCase):
 
     def test_lead(self) -> None:
         lead = lambda data: re.search(r'<p class="lead">([^<]*)<', map_clean.card(data))[1]  # noqa: E731
-        self.assertEqual(lead(cleaning([item("a")])), "1 finished branch looks ready to delete. Its work is already in main on GitHub.")
-        self.assertEqual(lead(cleaning([item("a"), item("b")], target="t<")), "2 finished branches look ready to delete. Their work is already in t&lt; on GitHub.")
+        self.assertEqual(lead(cleaning([item("a")])), "1 finished branch looks ready to delete. Nothing in it is missing from main on GitHub.")
+        self.assertEqual(lead(cleaning([item("a"), item("b")], target="t<")), "2 finished branches look ready to delete. Nothing in them is missing from t&lt; on GitHub.")
         self.assertEqual(lead(cleaning(held=[item("a")])), "Nothing is ready to delete yet.")
 
     def test_held(self) -> None:
@@ -200,6 +204,88 @@ class CardTests(unittest.TestCase):
         ]
         marks = [dashboard.stamp(data) for data in (base, *changes)]
         self.assertEqual(len(set(marks)), len(marks))
+
+
+class CheckTests(unittest.TestCase):
+    SKILL = Path(map_clean.__file__).resolve().parents[1].name
+
+    def test_group_has_both_steps_and_the_command(self) -> None:
+        html = map_clean.card(cleaning(check=[copied("b/<x>", name="Old <task>", chats=[chat("Its chat")])]))
+        group = html.split('id="check"')[1]
+        self.assertIn("Already in main as separate copies \u2014 check first", html)
+        self.assertIn('<b title="b/&lt;x&gt;">Old &lt;task&gt;</b>', group)
+        self.assertNotIn("<x>", html)
+        self.assertNotIn("<task>", html)
+        self.assertIn("Its chat", group)
+        self.assertIn("3 commits of its own", group)
+        self.assertIn("Compare this branch with main, read-only, and confirm nothing is left to add. Do not change anything.", group)
+        self.assertIn('Paste into chat: <b>Its chat</b>', group)
+        self.assertIn(f"/{self.SKILL} clean -- b/&lt;x&gt;", group)
+        self.assertIn("Paste into a chat in the main project folder", group)
+        self.assertIn("forced delete", plain(group))
+        self.assertIn("can be restored", plain(group))
+        self.assertEqual(values(html), [])
+
+    def test_order_ready_check_held(self) -> None:
+        html = map_clean.card(cleaning([item("r")], [item("h", reason="x")], check=[copied("c")]))
+        self.assertLess(html.index('class="grid"'), html.index('id="check"'))
+        self.assertLess(html.index('id="check"'), html.index('id="keep"'))
+
+    def test_one_commit_and_no_chat(self) -> None:
+        html = map_clean.card(cleaning(check=[copied("c", ahead=1, folder=None)]))
+        self.assertIn("1 commit of its own", html)
+        self.assertIn("Chat not linked", html)
+        self.assertIn("Paste into that branch's chat", html)
+
+    def test_hidden_characters_go_to_held(self) -> None:
+        bad = "a\u200bb"
+        data = cleaning(check=[copied(bad, name="Shown"), copied("fine")])
+        html = map_clean.card(data)
+        self.assertIn(f"<b>Shown</b>. {HIDDEN}", html)
+        self.assertNotIn(bad, html)
+        self.assertIn("clean -- fine", html)
+        self.assertEqual(len(map_clean.three(data)[2]), 1)
+
+    def test_held_wins_over_check_and_check_over_ready(self) -> None:
+        data = cleaning([item("a"), item("b")], [item("b", reason="r")], check=[copied("a"), copied("b"), copied("a")])
+        ready, held, check = map_clean.three(data)
+        self.assertEqual([e["branch"] for e in ready], [])
+        self.assertEqual([e["branch"] for e in held], ["b"])
+        self.assertEqual([e["branch"] for e in check], ["a"])
+        html = map_clean.card(data)
+        self.assertNotIn("clean -- b", html)
+        self.assertEqual(html.count("clean -- a"), 1)
+
+    def test_groups_stays_two_lists(self) -> None:
+        ready, held = map_clean.groups(cleaning([item("r")], check=[copied("c")]))
+        self.assertEqual([e["branch"] for e in ready], ["r"])
+        self.assertEqual(held, [])
+
+    def test_link_counts_check(self) -> None:
+        self.assertIn("3 finished branches are", map_clean.link(cleaning([item("r")], [item("h")], check=[copied("c")])))
+        self.assertIn("1 finished branch is", map_clean.link(cleaning(check=[copied("c")])))
+
+    def test_listed_rows_leave_the_map(self) -> None:
+        planes = [plane("a"), plane("c", already_in_main=True), plane("d", already_in_main=True)]
+        kept = [p["name"] for p in map_clean.on_map(cleaning(check=[copied("c")], planes=planes))]
+        self.assertEqual(kept, ["a", "d"])
+        html = map_diagram.diagram(cleaning(check=[copied("c")], planes=planes))
+        self.assertEqual(re.findall(r'<div class="name".*?<b>([^<]+)</b>', html), ["a", "d"])
+
+    def test_card_shows_for_check_alone(self) -> None:
+        self.assertIn('id="clean"', map_clean.card(cleaning(check=[copied("c")])))
+        self.assertEqual(map_clean.card(cleaning()), "")
+        self.assertEqual(map_clean.card(project(clean={"ready": [], "held": [], "check": []})), "")
+        self.assertNotIn('id="check"', map_clean.card(cleaning([item("a")])))
+
+    def test_lead_with_only_check(self) -> None:
+        html = map_clean.card(cleaning(check=[copied("c")]))
+        self.assertIn('<p class="lead">Nothing is ready to delete yet.</p>', html)
+
+    def test_page_has_no_script_for_ticks_with_only_check(self) -> None:
+        html = dashboard.page(cleaning(check=[copied("c")], refresh=2))
+        self.assertIn('id="check"', html)
+        self.assertNotIn("sessionStorage.setItem(store", html)
 
 
 class LooseTests(unittest.TestCase):

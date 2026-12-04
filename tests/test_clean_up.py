@@ -123,11 +123,15 @@ class MapDataTests(CleanFixture):
         self.git(self.repo, "commit", "-m", "Squashed")
         self.ship()
         self.git(self.repo, "worktree", "remove", str(squash))
+        self.commit(self.repo, "local.txt", "x\n", "Only on this Mac")
+        self.git(self.repo, "branch", "local")
         data = self.data()
-        self.assertEqual(data["clean"], {"ready": [], "held": []})
-        self.assertEqual([i["branch"] for i in data["loose"]], ["empty", "squash"])
-        self.assertIn("no commits of its own", self.reason("empty"))
-        self.assertIn("isn't finished", self.reason("squash"))
+        self.assertEqual([(i["branch"], i["reason"]) for i in data["clean"]["held"]], [("empty", clean_check.NEW)])
+        self.assertEqual([i["branch"] for i in data["clean"]["check"]], ["squash"])
+        self.assertEqual(data["clean"]["ready"], [])
+        self.assertEqual([i["branch"] for i in data["loose"]], ["local"])
+        self.assertEqual(self.reason("empty"), clean_check.NEW)
+        self.assertIn("isn't finished", self.reason("local"))
         self.assertIn("main branch", self.reason("main"))
 
     def test_squashed_with_a_folder_is_not_finished(self) -> None:
@@ -135,8 +139,9 @@ class MapDataTests(CleanFixture):
         self.git(self.repo, "merge", "--squash", "squash")
         self.git(self.repo, "commit", "-m", "Squashed")
         self.ship()
-        self.assertEqual(self.ready(self.preview()), [])
-        self.assertIn("separate copy", self.reason("squash"))
+        found = self.preview()
+        self.assertEqual((self.ready(found), found["plan"]), ([], None))
+        self.assertEqual([i["branch"] for i in found["check"]], ["squash"])
 
     def test_branch_in_a_rebase_or_bisect(self) -> None:
         folder = self.done("a")
@@ -153,7 +158,7 @@ class MapDataTests(CleanFixture):
         self.assertEqual(self.reason("a"), "A bisect is in progress")
         self.git(self.repo, "branch", "spare", "main")
         (own / "BISECT_START").write_text("spare\n")
-        self.assertEqual([i["branch"] for i in self.data()["loose"]], ["spare"])
+        self.assertIn(("spare", "A bisect is in progress"), [(i["branch"], i["reason"]) for i in self.data()["clean"]["held"]])
 
     def test_same_names_are_told_apart(self) -> None:
         self.bare("x"), self.bare("y")
@@ -183,7 +188,7 @@ class MapDataTests(CleanFixture):
     def test_without_origin_nothing_is_finished(self) -> None:
         self.done("a")
         self.git(self.repo, "remote", "remove", "origin")
-        self.assertEqual(self.data()["clean"], {"ready": [], "held": []})
+        self.assertEqual(self.data()["clean"], {"ready": [], "held": [], "check": []})
 
 
 class HeldTests(CleanFixture):
@@ -600,7 +605,7 @@ class AwkwardProjectTests(CleanFixture):
         folder = self.done("a")
         folder.rename(self.base / "moved")
         data = self.data()
-        self.assertEqual((data["clean"], data["loose"]), ({"ready": [], "held": []}, []))
+        self.assertEqual((data["clean"], data["loose"]), ({"ready": [], "held": [], "check": []}, []))
         self.assertEqual([p["branch"] for p in data["planes"] if p["missing"]], ["a"])
         found = self.preview()
         self.assertEqual([i["branch"] for i in found["held"]], ["a"])
@@ -680,15 +685,185 @@ class AwkwardProjectTests(CleanFixture):
         self.assertLess(spent, 3)
 
 
+class NeverUsedTests(CleanFixture):
+    """Branches that never had commits of their own, on GitHub's main, so plain `git branch -d` loses nothing."""
+
+    def aged(self, *args: str, days: float = 2) -> None:
+        """Run Git as if it were some days ago, so the branch's history says it was made then."""
+        when = f"@{int(time.time() - days * 86400)} +0000"
+        env = {**os.environ, "GIT_COMMITTER_DATE": when}
+        subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, check=True, env=env)
+
+    def test_old_unused_branches_are_ready(self) -> None:
+        self.aged("branch", "empty")
+        folder = self.base / "folder-unused"
+        self.aged("worktree", "add", "-b", "unused", str(folder))
+        data = self.data()
+        self.assertEqual([i["branch"] for i in data["clean"]["ready"]], ["empty", "unused"])
+        self.assertEqual((data["clean"]["held"], data["clean"]["check"], data["loose"]), ([], [], []))
+        found = self.preview()
+        self.assertEqual(self.ready(found), ["empty", "unused"])
+        self.apply(found["plan"], "empty", "unused")
+        self.assertEqual(self.branches(), {"main"})
+        self.assertFalse(folder.exists())
+
+    def test_new_unused_branch_is_held(self) -> None:
+        self.git(self.repo, "branch", "fresh")
+        self.git(self.repo, "worktree", "add", "-b", "started", str(self.base / "started"))
+        data = self.data()
+        held = {i["branch"]: i["reason"] for i in data["clean"]["held"]}
+        self.assertEqual(held, {"fresh": clean_check.NEW, "started": clean_check.NEW})
+        self.assertEqual((data["clean"]["ready"], data["loose"]), ([], []))
+        self.assertEqual(self.reason("fresh"), clean_check.NEW)
+        self.assertEqual(clean_check.NEW, "It was made in the last day and has no commits yet")
+
+    def test_unknown_age_is_held(self) -> None:
+        self.aged("branch", "empty")
+        (self.common / "logs/refs/heads/empty").unlink()
+        self.assertEqual(self.reason("empty", self.data()["clean"]), clean_check.NO_AGE)
+
+    def test_unused_branch_not_on_github_is_loose(self) -> None:
+        self.commit(self.repo, "local.txt", "x\n", "Only here")
+        self.aged("branch", "here")
+        data = self.data()
+        self.assertEqual([i["branch"] for i in data["loose"]], ["here"])
+        self.assertEqual(data["clean"]["ready"], [])
+
+    def test_held_for_usual_reasons_too(self) -> None:
+        self.aged("branch", "empty")
+        self.registry({"version": 1, "tasks": {}, "chats": {"empty": [{"app": "codex", "id": ONE}]}})
+        self.assertEqual(self.reason("empty"), "Its Codex chat may be open")
+
+
+class CopyTests(CleanFixture):
+    """Branches whose work reached main as separate copies (a squash merge), so only `git branch -D` deletes them."""
+
+    def squashed(self, name: str, keep_folder: bool = True) -> Path:
+        folder = self.work(name)
+        self.git(self.repo, "merge", "--squash", name)
+        self.git(self.repo, "commit", "-m", f"Squashed {name}")
+        self.ship()
+        if not keep_folder:
+            self.git(self.repo, "worktree", "remove", str(folder))
+        return folder
+
+    def test_copies_are_listed_to_check(self) -> None:
+        folder = self.squashed("squash")
+        self.squashed("bare", keep_folder=False)
+        data = self.data()
+        self.assertEqual(data["clean"]["check"], [
+            {"name": "bare", "branch": "bare", "folder": None, "chats": [], "sha": self.sha("bare"), "ahead": 1, "reason": ""},
+            {"name": "squash", "branch": "squash", "folder": str(folder), "chats": [], "sha": self.sha("squash"), "ahead": 1, "reason": ""},
+        ])
+        self.assertEqual((data["clean"]["ready"], data["clean"]["held"], data["loose"]), ([], [], []))
+
+    def test_copies_are_not_in_the_usual_plan(self) -> None:
+        self.bare("a")
+        self.squashed("squash")
+        found = self.preview()
+        self.assertEqual(self.ready(found), ["a"])
+        self.assertEqual([(i["branch"], i["in_plan"]) for i in found["check"]], [("squash", False)])
+        self.assertEqual(found["plan"], self.preview("a")["plan"])
+        text = clean_up.render(found)
+        self.assertIn("Already in main as separate copies (check first, then delete):", text)
+        self.assertIn("confirm nothing is left to add", text)
+        self.assertIn("nothing was deleted", self.apply(found["plan"], "a", "squash", success=False)["error"])
+        self.assertIn("squash", self.branches())
+        alone = self.preview()
+        alone_plan = self.apply(alone["plan"], "a")
+        self.assertEqual([i["branch"] for i in alone_plan["deleted"]], ["a"])
+        self.assertIsNone(self.preview()["plan"])  # A copy alone is never in the plan unless named.
+        self.assertIn("squash", self.branches())
+
+    def test_named_copy_is_deleted_with_a_way_back(self) -> None:
+        folder = self.squashed("squash")
+        sha = self.sha("squash")
+        remote = self.remote_refs()
+        found = self.preview("squash")
+        self.assertEqual(found["ready"], [])
+        self.assertEqual([(i["branch"], i["sha"], i["ahead"], i["in_plan"]) for i in found["check"]], [("squash", sha, 1, True)])
+        self.assertTrue(found["plan"])
+        text = clean_up.render(found)
+        self.assertIn(f"git branch -- squash {sha}", text)
+        self.assertIn("recoverable", text)
+        result = self.apply(found["plan"], "squash")
+        self.assertEqual([i["branch"] for i in result["deleted"]], ["squash"])
+        self.assertNotIn("squash", self.branches())
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.remote_refs(), remote)
+        text = clean_up.render(result)
+        self.assertIn(f"git branch -- squash {sha}", text)
+        self.assertIn("recoverable", text)
+        self.git(self.repo, "branch", "squash", sha)  # And it really can be brought back.
+
+    def test_copy_that_moved_after_the_list_is_kept(self) -> None:
+        folder = self.squashed("squash")
+        plan = self.preview("squash")["plan"]
+        self.commit(folder, "squash.txt", "squash\nmore\n", "More")
+        self.assertIn("nothing was deleted", self.apply(plan, "squash", success=False)["error"])
+        self.assertIn("squash", self.branches())
+        self.assertTrue(folder.is_dir())
+
+    def test_copy_that_moves_during_apply_is_kept(self) -> None:
+        folder = self.squashed("squash", keep_folder=False)
+        self.git(self.repo, "worktree", "add", str(folder), "squash")
+        plan, real = self.preview("squash")["plan"], clean_up.recheck_copy
+        change = lambda: self.commit(folder, "late.txt", "late\n", "Late")  # noqa: E731
+        with mock.patch.object(clean_up, "recheck_copy", side_effect=lambda *a: (change(), real(*a))[1]):
+            with self.assertRaises(tc.TrafficError) as caught:
+                self.direct(["squash"], plan)
+        self.assertIn("changed while", str(caught.exception))
+        self.assertIn("squash", self.branches())
+        self.assertTrue(folder.is_dir())
+
+    def test_copy_with_more_to_add_is_not_listed(self) -> None:
+        folder = self.squashed("squash")
+        self.commit(folder, "extra.txt", "extra\n", "Extra")
+        data = self.data()
+        self.assertEqual(data["clean"]["check"], [])
+        self.assertIn("isn't finished", self.reason("squash"))
+        self.git(self.repo, "worktree", "remove", str(folder))
+        data = self.data()
+        self.assertEqual((data["clean"]["check"], [i["branch"] for i in data["loose"]]), ([], ["squash"]))
+
+    def test_copy_held_for_usual_reasons(self) -> None:
+        folder = self.squashed("squash")
+        self.registry({"version": 1, "tasks": {}, "chats": {"squash": [{"app": "codex", "id": ONE}]}})
+        data = self.data({"squash": [{"app": "codex", "title": "Q", "archived": False}]})
+        self.assertEqual([(i["branch"], i["reason"]) for i in data["clean"]["held"]], [("squash", 'Its chat "Q" is open')])
+        self.assertEqual(data["clean"]["check"], [])
+        self.assertEqual(self.reason("squash"), "Its Codex chat may be open")
+        self.registry({"version": 1, "tasks": {}, "chats": {}})
+        (folder / "new.txt").write_text("new")
+        self.assertEqual(self.reason("squash"), clean_up.NOT_COMMITTED)
+        self.assertIn("squash", self.branches())
+
+    def test_main_is_never_a_copy(self) -> None:
+        self.squashed("squash")
+        self.git(self.repo, "branch", "-f", "release", "squash")
+        self.registry({"version": 1, "tasks": {"t": {"branch": "t", "title": "T", "folder": "/none", "target": "release"}}})
+        self.assertEqual([i["branch"] for i in self.preview()["check"]], ["squash"])
+        self.assertIn("other work is added to it", self.reason("release"))
+
+
 class CodeTests(unittest.TestCase):
     def test_no_force_anywhere(self) -> None:
         for path in sorted(SCRIPTS.glob("clean_*.py")):
             text = path.read_text(encoding="utf-8")
             for banned in (
-                "--force", '"-D"', '"-f"', '"-M"', "rmtree", "shutil", "os.remove", "unlink", "rmdir", '"rm"', '"push"', '"reset"', "shell=True",
+                "--force", '"-f"', '"-M"', "rmtree", "shutil", "os.remove", "unlink", "rmdir", '"rm"', '"push"', '"reset"', "shell=True",
                 '"update-ref"', '"prune"', '"clean"]',
             ):
                 self.assertNotIn(banned, text.replace('found["clean"]', ""), path.name)
+
+    def test_force_only_for_copies_checked_again(self) -> None:
+        """`git branch -D` is written once, and only after the copy was checked again just before."""
+        for path in sorted(SCRIPTS.glob("clean_*.py")):
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(text.count('"-D"'), 1 if path.name == "clean_up.py" else 0, path.name)
+        text = (SCRIPTS / "clean_up.py").read_text(encoding="utf-8")
+        self.assertIn('COPY_DELETE = ("branch", "-D", "--")', text)
+        self.assertEqual(text.count("COPY_DELETE"), 2)
 
 
 if __name__ == "__main__":

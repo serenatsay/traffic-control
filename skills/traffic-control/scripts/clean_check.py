@@ -16,6 +16,7 @@ from typing import Any
 from chat_links import APPS
 from clean_files import private_files, private_reason
 from map_text import clean
+from trial_merge import adds_nothing
 
 SCAN_SECONDS = 60  # How long a live map may reuse a look at a folder's files.
 WORKERS = 8
@@ -30,10 +31,14 @@ BUSY = (
 )
 MISSING = "Its folder is missing. Its committed work is safe in the branch"
 UNCHECKED = "I couldn't check it safely"
+NEW = "It was made in the last day and has no commits yet"
+NO_AGE = "It has no commits yet, and I couldn't tell when it was made"
+NEW_SECONDS = 24 * 60 * 60  # A branch this new may be about to be used.
 
 _SCANS: dict[tuple[str, str], tuple[float, str]] = {}
 _HELD: set[tuple[str, str]] = set()
 _COUNTS: dict[tuple[str, str], tuple[int, int]] = {}
+_EMPTY: dict[tuple[str, str], bool] = {}
 
 
 def git(path: Path, *args: str, timeout: int = 20) -> str | None:
@@ -133,14 +138,46 @@ def snapshot(root: Path, trees: list[dict], target: str, tasks: dict, only: str 
     }
 
 
-def worked(snap: dict, branch: str) -> bool:
-    """The branch had commits of its own. A new, empty branch did not."""
+def history(snap: dict, branch: str) -> list[str] | None:
+    """The branch's own history file, oldest first, or None if it is not a file here."""
     log = snap["common"] and snap["common"] / "logs/refs/heads" / branch
     try:
-        entries = [line.partition("\t")[2] for line in log.read_text(encoding="utf-8", errors="replace").split("\n")] if log else []
+        return log.read_text(encoding="utf-8", errors="replace").split("\n") if log else []
     except OSError:  # Newer projects can keep these somewhere only Git knows.
+        return None
+
+
+def worked(snap: dict, branch: str) -> bool:
+    """The branch had commits of its own. A new, empty branch did not."""
+    lines = history(snap, branch)
+    if lines is None:
         entries = (git(snap["main"], "reflog", "show", "--format=%gs", f"refs/heads/{branch}", "--") or "").split("\n")
+    else:
+        entries = [line.partition("\t")[2] for line in lines]
     return any(entry.startswith("commit") for entry in entries)
+
+
+def made_at(snap: dict, branch: str) -> int | None:
+    """When the branch was made, as Git wrote it down, or None if that is unknown."""
+    lines = history(snap, branch)
+    if lines is None:
+        found = (git(snap["main"], "reflog", "show", "--date=unix", "--format=%gd", f"refs/heads/{branch}", "--") or "").split()
+        times = re.findall(r"@\{(\d+)\}$", found[-1]) if found else []
+    else:
+        # "old new Name <email> seconds zone<tab>what happened", oldest first.
+        first = next((line.partition("\t")[0] for line in lines if "\t" in line), "")
+        times = re.findall(r"> (\d+) [+-]\d{4}$", first)
+    return int(times[0]) if times else None
+
+
+def age_reason(snap: dict, branch: str) -> str:
+    """A branch with no commits may be about to be used, unless it is old."""
+    if worked(snap, branch):
+        return ""
+    made = made_at(snap, branch)
+    if made is None:
+        return NO_AGE
+    return NEW if time.time() - made < NEW_SECONDS else ""
 
 
 def branch_refused(snap: dict, branch: str) -> str:
@@ -247,8 +284,9 @@ def scanned(snap: dict, folder: Path, head: str, fresh: bool) -> str:
 
 
 def look_again() -> None:
-    """Forget earlier looks at folders, before someone decides what to delete."""
+    """Forget earlier looks at folders and trial merges, before someone decides what to delete."""
     _SCANS.clear()
+    _EMPTY.clear()
 
 
 def folder_reason(snap: dict, branch: str, folder: Path, fresh: bool) -> str:
@@ -274,8 +312,11 @@ def folder_reason(snap: dict, branch: str, folder: Path, fresh: bool) -> str:
     return scanned(snap, folder, tree.get("HEAD", ""), fresh)
 
 
-def hold_reason(snap: dict, branch: str, folder: str | None, chats: list[dict], fresh: bool = False) -> str:
-    """Why a finished branch should not be deleted now, or "" if nothing stands in the way."""
+def hold_reason(snap: dict, branch: str, folder: str | None, chats: list[dict], fresh: bool = False, copy: bool = False) -> str:
+    """Why a finished branch should not be deleted now, or "" if nothing stands in the way.
+
+    A copy is a branch whose work is in main under other commits, so `git branch -d` is expected to refuse it.
+    """
     try:
         if branch in snap["protected"]:
             return "Other work is added to this branch" if branch not in MAIN_NAMES else "It is a main branch"
@@ -288,7 +329,7 @@ def hold_reason(snap: dict, branch: str, folder: str | None, chats: list[dict], 
             chat_reason(chats)
             or ("A preview of it is running" if preview_running(snap, branch, folder) else "")
             or (folder_reason(snap, branch, Path(folder), fresh) if folder else "")
-            or branch_refused(snap, branch)
+            or ("" if copy else age_reason(snap, branch) or branch_refused(snap, branch))
         )
     except (OSError, ValueError):
         return UNCHECKED
@@ -314,27 +355,90 @@ def branch_names(branches: list[str], tasks: dict, taken: set[str]) -> dict[str,
     return {b: name if used.count(name) == 1 else clean(f"{titles.get(b) or b} ({b})") for b, name in wanted.items()}
 
 
+def is_copy(snap: dict, sha: str, fresh: bool = False) -> bool:
+    """Merging sha into GitHub's target would change no files. Commits never change, so the answer is kept."""
+    key = (snap["remote"], sha)
+    if fresh or key not in _EMPTY:
+        if len(_EMPTY) > COUNTS_KEPT:
+            _EMPTY.clear()
+        _EMPTY[key] = adds_nothing(snap["main"], snap["remote"], sha)
+    return _EMPTY[key]
+
+
+def plane_done(snap: dict, plane: dict) -> bool:
+    """A folder's branch is finished: GitHub has all its commits and nothing waits in the folder."""
+    if plane["safe"]:
+        return True
+    branch = plane["branch"]
+    return (
+        branch in snap["on_github"] and branch != snap["target"] and not plane["missing"] and not plane["unsaved"]
+        and plane["folder"] != str(snap["main"])
+    )
+
+
+def plane_maybe_copy(snap: dict, plane: dict) -> bool:
+    """Worth a trial merge: a folder's branch GitHub does not have, with nothing waiting in the folder."""
+    branch = plane["branch"]
+    return (
+        branch in snap["refs"] and branch not in snap["on_github"] and branch not in snap["protected"]
+        and not plane["missing"] and not plane["unsaved"] and plane["folder"] != str(snap["main"])
+    )
+
+
+def copies(snap: dict, pool: ThreadPoolExecutor, maybe: list[dict], fresh: bool) -> list[dict]:
+    """Those whose own commits would change nothing in GitHub's target, with how many there are."""
+    remote = snap["remote"]
+    if not remote:
+        return []
+    shas = [snap["refs"][entry["branch"]]["sha"] for entry in maybe]
+    counts = list(pool.map(lambda sha: ahead_behind(snap["main"], remote, sha)[0], shas))
+    tried = list(pool.map(lambda pair: bool(pair[1]) and is_copy(snap, pair[0], fresh), zip(shas, counts)))
+    return [{**entry, "sha": sha, "ahead": ahead} for entry, sha, ahead, ok in zip(maybe, shas, counts, tried) if ok]
+
+
+def listed(name: str, branch: str, folder: str | None, chats: list[dict]) -> dict:
+    return {"name": name, "branch": branch, "folder": folder, "chats": chats}
+
+
+def plain(entry: dict) -> dict:
+    """A held copy looks like any other held branch."""
+    return {key: value for key, value in entry.items() if key not in ("sha", "ahead")}
+
+
 def survey(
     root: Path, tasks: dict, trees: list[dict], target: str, base: str, planes: list[dict], chats: dict[str, list[dict]], fresh: bool = False,
 ) -> dict[str, Any]:
-    """The map's "clean" and "loose" lists."""
+    """The map's "clean" and "loose" lists. "check" holds copies: in main under other commits, so -d refuses them."""
     snap = snapshot(root, trees, target, tasks)
     main = snap["main"]
     spare = [b for b in snap["refs"] if b not in snap["open"] and b != target]
-    finished = [b for b in spare if b in snap["on_github"] and worked(snap, b)]
-    names = branch_names(finished, tasks, {p["name"] for p in planes})
+    finished = [b for b in spare if b in snap["on_github"]]
+    unshipped = [b for b in spare if b not in snap["on_github"] and b not in snap["protected"]]
+    names = branch_names([*finished, *unshipped], tasks, {p["name"] for p in planes})
     found = [
-        *({"name": p["name"], "branch": p["branch"], "folder": p["folder"], "chats": p["chats"]} for p in planes if p["safe"]),
-        *({"name": names[b], "branch": b, "folder": None, "chats": chats.get(b, [])} for b in finished),
+        *(listed(p["name"], p["branch"], p["folder"], p["chats"]) for p in planes if plane_done(snap, p)),
+        *(listed(names[b], b, None, chats.get(b, [])) for b in finished),
+    ]
+    maybe = [
+        *(listed(p["name"], p["branch"], p["folder"], p["chats"]) for p in planes if plane_maybe_copy(snap, p)),
+        *(listed(names[b], b, None, chats.get(b, [])) for b in unshipped),
     ]
     with ThreadPoolExecutor(WORKERS) as pool:
-        reasons = list(pool.map(lambda item: hold_reason(snap, item["branch"], item["folder"], item["chats"], fresh), found))
+        copied = copies(snap, pool, maybe, fresh)
+        reasons = list(pool.map(lambda i: hold_reason(snap, i["branch"], i["folder"], i["chats"], fresh), found))
+        held_copies = list(pool.map(lambda i: hold_reason(snap, i["branch"], i["folder"], i["chats"], fresh, copy=True), copied))
         base_sha = rev(main, base)
-        loose = sorted(set(spare) - set(finished))
+        loose = sorted(set(spare) - set(finished) - {i["branch"] for i in copied})
         counts = list(pool.map(lambda b: ahead_behind(main, base_sha, snap["refs"][b]["sha"]), loose))
-    items = sorted(({**item, "reason": reason} for item, reason in zip(found, reasons)), key=lambda i: (i["name"], i["branch"]))
+    order = lambda i: (i["name"], i["branch"])  # noqa: E731
+    items = sorted(({**entry, "reason": reason} for entry, reason in zip(found, reasons)), key=order)
+    checked = sorted(({**entry, "reason": reason} for entry, reason in zip(copied, held_copies)), key=order)
     return {
-        "clean": {"ready": [i for i in items if not i["reason"]], "held": [i for i in items if i["reason"]]},
+        "clean": {
+            "ready": [i for i in items if not i["reason"]],
+            "held": sorted([*(i for i in items if i["reason"]), *(plain(i) for i in checked if i["reason"])], key=order),
+            "check": [i for i in checked if not i["reason"]],
+        },
         "loose": [{"branch": b, "ahead": ahead, "behind": behind, "chats": chats.get(b, [])} for b, (ahead, behind) in zip(loose, counts)],
     }
 

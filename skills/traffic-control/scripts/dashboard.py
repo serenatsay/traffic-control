@@ -206,12 +206,15 @@ def next_step(data: dict) -> str:
         return unsaved
     if remote and remote[1]:
         return f"Push {target} to GitHub"
-    copied = next(iter(next_actions.copied_commits(data["planes"])), None)
+    copied = next(iter(next_actions.copied_commits(data["planes"], next_actions.to_check(data))), None)
     if copied:
         return f'Ask the chat for "{clean(copied["name"])}" to confirm nothing is left to add'
-    ready, held = map_clean.groups(data)
+    ready, held, check = map_clean.three(data)
     if ready:
         return "Nothing waiting in your folders. Clean up finished branches below, or start something new"
+    if check:
+        what = "the branches already in {} as separate copies" if len(check) > 1 else "the branch already in {} as a separate copy"
+        return f"Nothing waiting in your folders. Check {what.format(target)} below, or start something new"
     return f"Nothing waiting{' in your folders' if held or data.get('loose') else ''}. Start something new"
 
 
@@ -283,9 +286,9 @@ def render(data: dict, now: datetime, mark: str) -> str:
     empty = "" if data["planes"] else "<p>No tasks in separate folders yet.</p>"
     seconds = data.get("refresh")
     live = f' data-stamp="{mark}" data-seconds="{seconds}"' if seconds else ""
-    ready, held = map_clean.groups(data)
+    ready, held, check = map_clean.three(data)
     script = f"<script>{COPY_JS}{CLEAN_JS if ready else ''}{LIVE_JS if seconds else ''}</script>"
-    other = bool(ready or held or data.get("loose"))
+    other = bool(ready or held or check or data.get("loose"))
     return f"""<!doctype html><html lang="en"{live}><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Traffic Control: {escape(data['project'])}</title>

@@ -325,10 +325,18 @@ def unsaved_headline(planes: list[dict]) -> str | None:
     return f"Compare {name_list(names)} before committing {'either' if len(names) == 2 else 'any of them'}"
 
 
-def copied_commits(planes: list[dict]) -> list[dict]:
+def to_check(data: dict) -> set[str]:
+    """Branches the Clean up card already asks to check, so the same request is not shown twice."""
+    return {entry.get("branch") for entry in (data.get("clean") or {}).get("check") or []}
+
+
+def copied_commits(planes: list[dict], listed: set[str] | frozenset[str] = frozenset()) -> list[dict]:
     """Tasks whose commits look like separate copies of the target's, with nothing else to do first."""
     # If a merge is known to change nothing, there is nothing to ask.
-    return [p for p in planes if p.get("already_in_main") and not any((p.get("nothing_to_add"), p["unsaved"], p["safe"]))]
+    return [
+        p for p in planes
+        if p.get("already_in_main") and p["branch"] not in listed and not any((p.get("nothing_to_add"), p["unsaved"], p["safe"]))
+    ]
 
 
 def copied_step(plane: dict, target: str, root: str) -> Step:
@@ -355,4 +363,4 @@ def steps(data: dict) -> list[Step]:
         else commit_step(group[0], target)
         for group in copy_groups(planes)
     ]
-    return [*found, *(copied_step(plane, target, data["root"]) for plane in copied_commits(planes))]
+    return [*found, *(copied_step(plane, target, data["root"]) for plane in copied_commits(planes, to_check(data)))]

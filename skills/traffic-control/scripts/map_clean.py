@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from html import escape
+from pathlib import Path
 
 from map_boxes import CHAT, SHAPES, Box, copy_box
-from map_chats import FOLDER, app_hint, primary, words
+from map_chats import FOLDER, app_hint, paste_title, primary, words
 from map_text import clean, count_line
 
 BRANCH = "M7 4v16M7 14c0-5 10-2 10-8M17 6V4"
 HIDDEN = "Its name has hidden characters"
+ASK = "Compare this branch with {target}, read-only, and confirm nothing is left to add. Do not change anything."
+# The installed folder name is what people type, as in the Commands list.
+SKILL = Path(__file__).resolve().parents[1].name
 # Invisible, though Python calls them printable. U+FFFD stands for bytes that could not be read.
 BLANK = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, 0xFFFD, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)}
 
@@ -19,25 +23,49 @@ def exact(branch: str) -> bool:
     return bool(branch) and all(c.isprintable() and c != " " and ord(c) not in BLANK for c in branch)
 
 
-def groups(data: dict) -> tuple[list[dict], list[dict]]:
-    """(ready to delete, finished but not ready), each branch once."""
+def three(data: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """(ready to delete, finished but not ready, already in main as separate copies), each branch once.
+
+    Held wins over check, and check over ready. A name that can't be copied exactly is held.
+    """
     found = data.get("clean") or {}
-    ready, held = {}, {i.get("branch") or f"?{n}": i for n, i in enumerate(found.get("held") or [])}
+    held = {i.get("branch") or f"?{n}": i for n, i in enumerate(found.get("held") or [])}
+    check: dict = {}
+    for number, entry in enumerate(found.get("check") or []):
+        place(entry, f"!c{number}", check, held)
+    ready: dict = {}
     for number, entry in enumerate(found.get("ready") or []):
-        branch = entry.get("branch") or ""
-        if branch in held:
-            continue
-        if exact(branch):
-            ready.setdefault(branch, entry)
-        else:
-            held.setdefault(branch or f"!{number}", {**entry, "reason": HIDDEN})
-    return list(ready.values()), list(held.values())
+        if (entry.get("branch") or "") not in check:
+            place(entry, f"!{number}", ready, held)
+    return list(ready.values()), list(held.values()), list(check.values())
+
+
+def place(entry: dict, spare: str, into: dict, held: dict) -> None:
+    """Add the entry to its group, or to held if its name has hidden characters. Changes into and held."""
+    branch = entry.get("branch") or ""
+    if branch in held:
+        return
+    if exact(branch):
+        into.setdefault(branch, entry)
+    else:
+        held.setdefault(branch or spare, {**entry, "reason": HIDDEN})
+
+
+def groups(data: dict) -> tuple[list[dict], list[dict]]:
+    """(ready to delete, finished but not ready). See three() for the branches to check first."""
+    ready, held, _ = three(data)
+    return ready, held
 
 
 def on_map(data: dict) -> list[dict]:
-    """The tasks to draw: finished ones listed in Clean up are left out."""
-    listed = {entry.get("branch") for group in groups(data) for entry in group}
-    return [p for p in data["planes"] if not (p["safe"] and p.get("branch") in listed)]
+    """The tasks to draw: finished ones listed in Clean up are left out.
+
+    Safe ones go whichever group they are in. Others go only if Clean up lists them to check first.
+    """
+    listed = {entry.get("branch") for group in three(data) for entry in group}
+    copies = {entry.get("branch") for entry in (data.get("clean") or {}).get("check") or []}
+    gone = lambda p: p.get("branch") in listed and (p["safe"] or p.get("branch") in copies)  # noqa: E731
+    return [p for p in data["planes"] if not gone(p)]
 
 
 def label(entry: dict) -> str:
@@ -46,7 +74,7 @@ def label(entry: dict) -> str:
 
 def link(data: dict) -> str:
     """The line under the map."""
-    number = sum(map(len, groups(data)))
+    number = sum(map(len, three(data)))
     said = "1 finished branch is" if number == 1 else f"{number} finished branches are"
     return f'<p class="link">\U0001f9f9 {said} in <a href="#clean">Clean up</a> below.</p>' if number else ""
 
@@ -77,8 +105,8 @@ def lead(ready: int, target: str) -> str:
     if not ready:
         return "Nothing is ready to delete yet."
     if ready == 1:
-        return f"1 finished branch looks ready to delete. Its work is already in {place} on GitHub."
-    return f"{ready} finished branches look ready to delete. Their work is already in {place} on GitHub."
+        return f"1 finished branch looks ready to delete. Nothing in it is missing from {place} on GitHub."
+    return f"{ready} finished branches look ready to delete. Nothing in them is missing from {place} on GitHub."
 
 
 def held_list(held: list[dict]) -> str:
@@ -89,10 +117,43 @@ def held_list(held: list[dict]) -> str:
     return f'<details class="keep" id="keep"><summary>{len(held)} finished, but not ready to delete</summary><ul>{rows}</ul></details>'
 
 
+def own_commits(entry: dict) -> str:
+    ahead = entry.get("ahead")
+    if not isinstance(ahead, int) or isinstance(ahead, bool):
+        return "Could not count its commits"
+    return "1 commit of its own" if ahead == 1 else f"{ahead} commits of its own"
+
+
+def check_row(entry: dict, target: str) -> str:
+    """One branch to confirm in its chat, then delete by name."""
+    branch, chat = entry["branch"], primary(entry)
+    ask = Box(CHAT, ASK.format(target=target), f"checking {branch}", chat=paste_title(entry))
+    delete = Box(CHAT, f"/{SKILL} clean -- {branch}", f"deleting {branch}", "Paste into a chat in the main project folder")
+    return (
+        f'<li><b title="{escape(branch)}">{label(entry)}</b>'
+        f'{small(SHAPES[CHAT], chat_words(entry), app_hint(chat) if chat else "")}{small(BRANCH, own_commits(entry))}'
+        f'<p>1. Ask its chat to check:</p>{copy_box(ask)}<p>2. Then delete it by name:</p>{copy_box(delete)}</li>'
+    )
+
+
+def check_list(check: list[dict], target: str) -> str:
+    if not check:
+        return ""
+    target = clean(target)
+    rows = "".join(check_row(entry, target) for entry in check)
+    name = escape(target, quote=False)
+    return (
+        f'<div class="check" id="check"><h3>Already in {name} as separate copies \u2014 check first</h3>'
+        f'<p class="note">Their changes are in {name} as different commits, so deleting one needs a forced delete: '
+        "Clean up lists it and asks before deleting, and it can be restored afterwards.</p>"
+        f"<ul>{rows}</ul></div>"
+    )
+
+
 def card(data: dict) -> str:
     """Ticks and the message they make. The boxes stay hidden until a script can use them."""
-    ready, held = groups(data)
-    if not ready and not held:
+    ready, held, check = three(data)
+    if not ready and not held and not check:
         return ""
     choose = '<label class="all" hidden><input type="checkbox" hidden autocomplete="off" id="all">Select all</label>' if ready else ""
     box = copy_box(Box(CHAT, "", "cleaning up", "Paste into any chat in this project"))
@@ -103,7 +164,7 @@ def card(data: dict) -> str:
     return (
         '<section class="card" id="clean" aria-labelledby="clean-title">'
         f'<div class="chead"><h2 id="clean-title"><span aria-hidden="true">\U0001f9f9 </span>Clean up</h2>{choose}</div>'
-        f'<p class="lead">{lead(len(ready), data["target"])}</p>{body}{held_list(held)}</section>'
+        f'<p class="lead">{lead(len(ready), data["target"])}</p>{body}{check_list(check, data["target"])}{held_list(held)}</section>'
     )
 
 

@@ -1,6 +1,8 @@
 """Delete finished branches and their folders: look first, then delete exactly what was shown.
 
-Git itself does the deleting, and only in ways it refuses when work could be lost.
+Git itself does the deleting, and only in ways it refuses when work could be lost. The one exception is a
+branch whose work is already in main as separate copies (a squash merge): Git always refuses those, so they are
+deleted with force, only when the user named them, and only after a fresh trial merge shows nothing is left to add.
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ NO_CHAT_LIST = "I couldn't read Codex's chat list, so a Codex chat may be open i
 CHATS_STAY = "Chats stay, but a chat can't keep working in a folder that was deleted."
 NOT_COMMITTED = "It has changes that are not committed"
 MOVED = "It changed while I was checking"
+COPY_DELETE = ("branch", "-D", "--")  # Only after recheck_copy, just before. Git cannot check copies itself.
+KEPT = "Its commits stay recoverable for a while, until Git next tidies up, so bring it back soon if you need it"
 
 
 class Stop(Exception):
@@ -57,7 +61,7 @@ def branch_tasks(data: dict, branch: str) -> dict[str, dict]:
 
 def resolve(tools: Any, data: dict, snap: dict, names: list[str], found: dict) -> list[str]:
     """Branches for what the user named. Anything unclear is refused."""
-    shown = [(i["name"], i["branch"]) for kind in ("ready", "held") for i in found["clean"][kind]]
+    shown = [(i["name"], i["branch"]) for kind in ("ready", "held", "check") for i in found["clean"][kind]]
     shown += [(p["name"], p["branch"]) for p in found["planes"] if p["branch"] in snap["refs"]]
     branches = []
     for name in names:
@@ -96,8 +100,6 @@ def unfinished_reason(snap: dict, branch: str, plane: dict | None) -> str:
         return NOT_COMMITTED
     if plane and plane["already_in_main"]:
         return f"GitHub's {target} has the same changes as a separate copy, but not its commits, so I can't be sure nothing is lost"
-    if plane and plane.get("nothing_to_add") and branch not in snap["on_github"]:
-        return f"Merging it would not change {target}, but GitHub's {target} doesn't have all its commits, so I can't be sure nothing is lost"
     if branch not in snap["on_github"]:
         return f"It isn't finished: GitHub's {target} doesn't have all its commits"
     return "It has no commits of its own that I can see, so I can't tell whether it is finished"
@@ -129,7 +131,10 @@ def local_look(root: Path, main: Path, folder: str | None, processes: list | Non
 
 
 def look(tools: Any, data: dict, root: Path, names: list[str]) -> dict[str, Any]:
-    """What can be deleted now, what cannot and why, and the ID of exactly that."""
+    """What can be deleted now, what cannot and why, and the ID of exactly that.
+
+    Copies (see the top of this file) are listed every time, but are in the plan only when named.
+    """
     clean_check.look_again()
     trees = tools.worktrees(root)
     _, target = tools.choose_base(root, None)
@@ -140,51 +145,72 @@ def look(tools: Any, data: dict, root: Path, names: list[str]) -> dict[str, Any]
     processes = clean_check.working_folders()
     planes = {p["branch"]: p for p in found["planes"]}
     items = {i["branch"]: i for kind in ("ready", "held") for i in found["clean"][kind]}
+    copies = {i["branch"]: i for i in found["clean"]["check"]}
     done = [p for p in found["planes"] if p["branch"] in snap["on_github"] and p["branch"] not in snap["protected"] and clean_check.worked(snap, p["branch"])]
     gone = [p["branch"] for p in done if p["missing"]]
     wanted = resolve(tools, data, snap, names, found) if names else [*items, *gone]
     with ThreadPoolExecutor(clean_check.WORKERS) as pool:
         # Looking through whole folders is slow, so only where nothing else stands in the way.
-        folders = {b: None if items.get(b, {"reason": "x"})["reason"] else items[b]["folder"] for b in wanted}
+        clear = {**{b: i for b, i in items.items() if not i["reason"]}, **copies}
+        folders = {b: clear[b]["folder"] if b in clear else None for b in wanted}
         local = dict(zip(wanted, pool.map(lambda b: local_look(root, snap["main"], folders[b], processes), wanted)))
-    ready, held = [], []
+    ready, held, check = [], [], []
     for branch in wanted:
         plane = planes.get(branch)
-        item = items.get(branch) or {
+        item = items.get(branch) or copies.get(branch) or {
             "name": plane["name"] if plane else branch, "branch": branch, "folder": plane["folder"] if plane else None,
             "chats": chats.get(branch, []), "reason": unfinished_reason(snap, branch, plane),
         }
         reason, trash = (item["reason"], []) if item["reason"] else local[branch]
-        ref = snap["refs"].get(branch)
-        notes = [task["handoff"] for task in branch_tasks(data, branch).values() if task.get("handoff")]
-        view = {**item, "reason": reason or ("" if ref else clean_check.UNCHECKED), "sha": ref["sha"] if ref else "", "handoff": "\n".join(notes), "trash": trash}
-        (held if view["reason"] else ready).append(view)
+        view = {**shown(data, snap, item, trash), "reason": reason or ("" if snap["refs"].get(branch) else clean_check.UNCHECKED)}
+        if branch in copies and view["sha"] != copies[branch]["sha"]:  # The trial merge was of another commit.
+            view = {**view, "reason": MOVED}
+        if branch in copies and not view["reason"]:
+            check.append({**view, "in_plan": True})
+        else:
+            (held if view["reason"] else ready).append({key: value for key, value in view.items() if key != "ahead"})
+    if not names:
+        check = [{**shown(data, snap, item, []), "in_plan": False} for item in copies.values()]
+    agreed = [*ready, *(i for i in check if i["in_plan"])]
     problems = [*([NO_LSOF] if processes is None else []), *([NO_CHAT_LIST] if known.unread else [])]
-    warnings = problems if any(i["folder"] for i in ready) else []
+    warnings = problems if any(i["folder"] for i in agreed) else []
     return {
-        "target": target, "ready": ready, "held": held, "warnings": warnings,
+        "target": target, "ready": ready, "check": check, "held": held, "warnings": warnings,
         "left_out": 0 if names else sum(1 for p in done if p["unsaved"] and p["folder"] != str(snap["main"])),
-        "plan": plan_id(ready, known.linked, snap["remote"], target, warnings) if ready and snap["remote"] else None,
+        "plan": plan_id(agreed, known.linked, snap["remote"], target, warnings) if agreed and snap["remote"] else None,
     }
 
 
-def plan_id(ready: list[dict], links: dict[str, list[dict]], remote: str, target: str, warnings: list[str]) -> str:
-    """Changes whenever anything the user agreed to changes."""
-    rows = sorted([i["branch"], i["sha"], i["folder"], links.get(i["branch"], []), i["handoff"], i["trash"]] for i in ready)
+def shown(data: dict, snap: dict, item: dict, trash: list[str]) -> dict:
+    """An item as the list shows it: with its commit, handoff note and what goes to the Trash."""
+    ref = snap["refs"].get(item["branch"])
+    notes = [task["handoff"] for task in branch_tasks(data, item["branch"]).values() if task.get("handoff")]
+    return {**item, "sha": ref["sha"] if ref else "", "handoff": "\n".join(notes), "trash": trash}
+
+
+def plan_id(agreed: list[dict], links: dict[str, list[dict]], remote: str, target: str, warnings: list[str]) -> str:
+    """Changes whenever anything the user agreed to changes. A copy is never the same plan as a finished branch."""
+    rows = sorted(
+        [i["branch"], i["sha"], i["folder"], links.get(i["branch"], []), i["handoff"], i["trash"], "copy" if "ahead" in i else "done"]
+        for i in agreed
+    )
     exact = json.dumps([target, remote, rows, warnings], sort_keys=True, ensure_ascii=True)
     return hashlib.sha256(exact.encode("ascii")).hexdigest()[:16]
 
 
-def recheck(tools: Any, data: dict, root: Path, target: str, item: dict) -> dict[str, Any]:
-    """Look once more, right before deleting. Returns the fresh state."""
+def same_place(tools: Any, data: dict, root: Path, target: str, item: dict) -> tuple[dict, list[dict]]:
+    """A fresh look at the branch, if it is where and as it was. Returns (the look, its folders)."""
     trees, branch, folder = tools.worktrees(root), item["branch"], item["folder"]
     snap = clean_check.snapshot(root, trees, target, data["tasks"], only=branch)
     ref = snap["refs"].get(branch)
     now_at = [t["worktree"] for t in trees if t.get("branch") == f"refs/heads/{branch}"]
     if not ref or ref["sha"] != item["sha"] or now_at != ([folder] if folder else []):
         raise Stop(MOVED)
-    if branch not in snap["on_github"] or not clean_check.worked(snap, branch):
-        raise Stop(f"GitHub's {target} no longer has all its commits")
+    return snap, trees
+
+
+def nothing_in_the_way(tools: Any, data: dict, root: Path, snap: dict, trees: list[dict], item: dict, copy: bool) -> dict:
+    branch, folder = item["branch"], item["folder"]
     chats = tools.branch_chats(root, data, trees)
     if chats.unread and folder and not item.get("unread"):
         raise Stop(NO_CHAT_LIST.rstrip("."))
@@ -192,12 +218,29 @@ def recheck(tools: Any, data: dict, root: Path, target: str, item: dict) -> dict
     if processes is None and not item["unchecked"]:
         raise Stop(NO_LSOF.rstrip("."))
     reason, trash = local_look(root, snap["main"], folder, processes)
-    reason = reason or clean_check.hold_reason(snap, branch, folder, chats.shown.get(branch, []), fresh=True)
+    reason = reason or clean_check.hold_reason(snap, branch, folder, chats.shown.get(branch, []), fresh=True, copy=copy)
     if reason:
         raise Stop(reason)
     if trash != item["trash"]:
         raise Stop(MOVED)
     return snap
+
+
+def recheck(tools: Any, data: dict, root: Path, target: str, item: dict) -> dict[str, Any]:
+    """Look once more, right before deleting. Returns the fresh state."""
+    snap, trees = same_place(tools, data, root, target, item)
+    if item["branch"] not in snap["on_github"]:
+        raise Stop(f"GitHub's {target} no longer has all its commits")
+    return nothing_in_the_way(tools, data, root, snap, trees, item, copy=False)
+
+
+def recheck_copy(tools: Any, data: dict, root: Path, target: str, item: dict) -> dict[str, Any]:
+    """The same for a copy, with a new trial merge against GitHub's target as it is now."""
+    snap, trees = same_place(tools, data, root, target, item)
+    ahead = clean_check.ahead_behind(snap["main"], snap["remote"], item["sha"])[0] if snap["remote"] else None
+    if not ahead or not clean_check.is_copy(snap, item["sha"], fresh=True):
+        raise Stop(f"Merging it would now change GitHub's {target}, so something may be left to add")
+    return nothing_in_the_way(tools, data, root, snap, trees, item, copy=True)
 
 
 def attempt(tools: Any, home: Path, *args: str) -> str:
@@ -209,18 +252,26 @@ def attempt(tools: Any, home: Path, *args: str) -> str:
     return (result.stderr.strip() or result.stdout.strip() or "Git gave no reason") if result.returncode else ""
 
 
+def is_copy(item: dict) -> bool:
+    return "ahead" in item
+
+
+def again(tools: Any, data: dict, root: Path, target: str, item: dict) -> dict[str, Any]:
+    return (recheck_copy if is_copy(item) else recheck)(tools, data, root, target, item)
+
+
 def to_trash(tools: Any, data: dict, root: Path, target: str, item: dict, trashed: list[dict]) -> None:
     """Move what the user agreed to, then look at everything again as if nothing had been checked."""
     try:
         clean_trash.move(Path(item["folder"]), item["trash"], trashed)
     except clean_trash.TrashError as exc:
         raise Stop(str(exc)) from exc
-    recheck(tools, data, root, target, {**item, "trash": []})
+    again(tools, data, root, target, {**item, "trash": []})
 
 
 def delete(tools: Any, data: dict, root: Path, target: str, item: dict, trashed: list[dict]) -> None:
     """trashed collects what went to the Trash, so it can be reported whatever happens next."""
-    snap = recheck(tools, data, root, target, item)
+    snap = again(tools, data, root, target, item)
     home, folder = snap["home"], item["folder"]
     if item["trash"]:
         to_trash(tools, data, root, target, item, trashed)
@@ -237,9 +288,18 @@ def delete(tools: Any, data: dict, root: Path, target: str, item: dict, trashed:
             listed = any(t["worktree"] == folder for t in tools.worktrees(home))
             part = "" if gone or listed else ". Some of its folder may already be deleted, but its commits are safe"
             raise Stop(f"Git said: {problem}{part}", folder_deleted=gone)
-    problem = attempt(tools, home, "branch", "-d", "--", item["branch"])
+    problem = delete_branch(tools, home, item)
     if problem:
         raise Stop(f"Git said: {problem}", folder_deleted=bool(folder))
+
+
+def delete_branch(tools: Any, home: Path, item: dict) -> str:
+    """Git refuses -d when commits would be lost. A copy's commits are only copies, checked just before."""
+    if not is_copy(item):
+        return attempt(tools, home, "branch", "-d", "--", item["branch"])
+    if clean_check.rev(home, f"refs/heads/{item['branch']}") != item["sha"]:
+        raise Stop(MOVED, folder_deleted=bool(item["folder"]))
+    return attempt(tools, home, *COPY_DELETE, item["branch"])
 
 
 def forget(data: dict, branch: str) -> dict:
@@ -251,7 +311,7 @@ def forget(data: dict, branch: str) -> dict:
 
 
 def public(item: dict) -> dict:
-    return {key: value for key, value in item.items() if key not in ("unchecked", "unread")}
+    return {key: value for key, value in item.items() if key not in ("unchecked", "unread", "in_plan")}
 
 
 def apply(tools: Any, data: dict, root: Path, common: Path, plan: str, names: list[str]) -> dict[str, Any]:
@@ -260,8 +320,9 @@ def apply(tools: Any, data: dict, root: Path, common: Path, plan: str, names: li
         blocked = "".join(f' "{item["name"]}": {item["reason"]}.' for item in now["held"])
         raise tools.TrafficError(f"Things changed since that list was made, so nothing was deleted.{blocked} Run clean again and show the new list.")
     agreed = {"unchecked": NO_LSOF in now["warnings"], "unread": NO_CHAT_LIST in now["warnings"]}
+    planned = [*now["ready"], *(i for i in now["check"] if i["in_plan"])]
     deleted: list[dict] = []
-    for at, item in enumerate(now["ready"]):
+    for at, item in enumerate(planned):
         stopped = saved = None
         trashed: list[dict] = []
         try:
@@ -278,7 +339,7 @@ def apply(tools: Any, data: dict, root: Path, common: Path, plan: str, names: li
             except OSError as exc:
                 saved = exc
         if stopped or saved:
-            left = [public(i) for i in now["ready"][at + 1:]]
+            left = [public(i) for i in planned[at + 1:]]
             raise failure(tools, item, stopped, saved, deleted, left, trashed)
     return {"action": "cleaned", "deleted": deleted, "left": [], "failed": None}
 
@@ -336,27 +397,54 @@ def chat_notes(chat: dict) -> str:
     return f'{", in this folder" if chat.get("found") else ""}{", archived" if chat["archived"] else ""}'
 
 
+def way_back(item: dict) -> str:
+    return f"git branch -- {shlex.quote(item['branch'])} {item['sha']}"
+
+
 def deleted_lines(deleted: list[dict]) -> list[str]:
     lines = []
     for item in deleted:
         lines.append(f'Deleted "{item["name"]}": branch {item["branch"]} (was {item["sha"]})' + (f", folder {item['folder']}" if item["folder"] else ""))
-        lines.append(f"  To bring the branch back: git branch -- {shlex.quote(item['branch'])} {item['sha']}")
+        lines.append(f"  To bring the branch back: {way_back(item)}")
+        lines += [f"  {KEPT}."] if is_copy(item) else []
         lines += clean_trash.result_lines(item.get("trashed") or [])
         if item["handoff"]:
             lines.append(f"  Its handoff note was: {item['handoff']}")
     return lines
 
 
+def item_lines(item: dict) -> list[str]:
+    lines = [f'- {item["name"]}', f"  Branch: {item['branch']} ({item['sha'][:10]})"]
+    lines += [f"  Folder: {item['folder'] or 'none'}", f"  Chat: {chat_words(item)}"]
+    lines += clean_trash.preview_lines(item["trash"])
+    return lines + ([f"  Handoff note: {item['handoff']}"] if item["handoff"] else [])
+
+
+def copy_lines(item: dict, target: str) -> list[str]:
+    """A copy: what to check first, and how to undo it."""
+    many = "commits" if item["ahead"] != 1 else "commit"
+    lines = [*item_lines(item), f"  Its {item['ahead']} {many} are not in {target}, but merging would change no files there."]
+    lines.append(f"  First ask in its chat to confirm nothing is left to add to {target}.")
+    lines.append(f"  If it is deleted, this brings it back: {way_back(item)}. {KEPT}.")
+    if not item["in_plan"]:
+        lines.append(f"  It is not in this plan. To delete it, ask for it by name: clean -- {shlex.quote(item['branch'])}")
+    return lines
+
+
 def render(result: dict[str, Any]) -> str:
     if result["action"] == "cleaned":
         return "\n".join([*deleted_lines(result["deleted"]), "Nothing on GitHub and no chats were changed."])
-    lines = ["Ready to delete (nothing has been deleted yet):" if result["ready"] else "Nothing is ready to delete."]
+    check = result.get("check") or []
+    planned = [*result["ready"], *(i for i in check if i["in_plan"])]
+    first = "Ready to delete (nothing has been deleted yet):" if result["ready"] else "Nothing is ready to delete."
+    lines = [first if result["ready"] or not planned else "Nothing has been deleted yet."]
     for item in result["ready"]:
-        lines += [f'- {item["name"]}', f"  Branch: {item['branch']} ({item['sha'][:10]})"]
-        lines += [f"  Folder: {item['folder'] or 'none'}", f"  Chat: {chat_words(item)}"]
-        lines += clean_trash.preview_lines(item["trash"])
-        lines += [f"  Handoff note: {item['handoff']}"] if item["handoff"] else []
-    lines += [CHATS_STAY] if any(item["folder"] for item in result["ready"]) else []
+        lines += item_lines(item)
+    if check:
+        lines.append("Already in main as separate copies (check first, then delete):")
+        for item in check:
+            lines += copy_lines(item, result["target"])
+    lines += [CHATS_STAY] if any(item["folder"] for item in planned) else []
     if result["held"]:
         lines += ["Not deleting:", *(f'- {item["name"]}: {item["reason"]}' for item in result["held"])]
     lines += result["warnings"]

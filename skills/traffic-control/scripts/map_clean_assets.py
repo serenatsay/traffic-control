@@ -31,6 +31,16 @@ summary{padding:1px 0}
 #pick .code{margin:0 0 6px}
 #pick pre{max-height:170px;overflow:auto}
 .note{margin:0;font-size:13px;color:#5d7287}
+.check{margin:16px 0 0}
+.check h3{margin:0 0 4px;font-size:15px}
+.check ul{list-style:none;margin:10px 0 0;padding:0}
+.check li{padding:10px 0 2px;border-top:1px solid #e1e8ef;margin:0}
+.check li>b{display:block;font-weight:600;font-size:14.5px;line-height:1.35;overflow-wrap:anywhere}
+.check li>small{display:flex;gap:6px;color:#526679;font-size:12.5px;line-height:18px;overflow-wrap:anywhere}
+.check li>small span{min-width:0}
+.check li>small svg{flex:none;width:13px;height:13px;margin-top:3px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round}
+.check li>p{margin:8px 0 0;font-size:13.5px}
+.check .code{margin:6px 0 4px}
 #clean .keep{box-shadow:none;padding:0;margin:14px 0 0;background:none;border-radius:0}
 .keep summary{padding:2px 0;font-size:14px;font-weight:600}
 .keep ul{margin:8px 0 0;font-size:14px}

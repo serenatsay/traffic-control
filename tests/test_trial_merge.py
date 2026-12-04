@@ -16,6 +16,7 @@ import dashboard  # noqa: E402
 import map_diagram  # noqa: E402
 import map_steps  # noqa: E402
 import map_text  # noqa: E402
+import next_actions  # noqa: E402
 import traffic_control as tc  # noqa: E402
 import trial_merge  # noqa: E402
 from test_clean_up import CleanFixture  # noqa: E402
@@ -202,19 +203,36 @@ class CollectTests(TrialFixture):
 
 
 class NeverDeletedTests(TrialFixture):
-    def test_not_offered_and_the_reason_is_plain(self) -> None:
+    def test_listed_to_check_but_never_in_the_usual_plan(self) -> None:
         self.empty_merge("a")
         self.squashed("c")
         self.git(self.repo, "push", "origin", "main")
         data = self.data()
         self.assertTrue(all(p["nothing_to_add"] and not p["safe"] for p in data["planes"]))
-        self.assertEqual(data["clean"], {"ready": [], "held": []})
-        self.assertEqual(self.ready(self.preview()), [])
-        for name in ("a", "c"):
-            self.assertEqual(
-                self.reason(name),
-                "Merging it would not change main, but GitHub's main doesn't have all its commits, so I can't be sure nothing is lost",
-            )
+        self.assertEqual((data["clean"]["ready"], data["clean"]["held"]), ([], []))
+        self.assertEqual([i["branch"] for i in data["clean"]["check"]], ["a", "c"])
+        found = self.preview()
+        self.assertEqual((self.ready(found), found["plan"]), ([], None))
+        self.assertEqual([(i["branch"], i["in_plan"]) for i in found["check"]], [("a", False), ("c", False)])
+        named = self.preview("c")
+        self.assertEqual([(i["branch"], i["in_plan"]) for i in named["check"]], [("c", True)])
+        self.assertTrue(named["plan"])
+        self.assertIn("as separate copies below", dashboard.next_step({**data, "remote": (0, 0)}))
+
+    def test_the_check_request_is_not_shown_twice(self) -> None:
+        folder = self.work("a")
+        self.commit(folder, "a.txt", "two\n", "Second")
+        self.on_main("later.txt", "later\n")
+        self.git(self.repo, "cherry-pick", "a~1", "a")
+        self.git(self.repo, "push", "origin", "main")
+        data = {**self.data(), "remote": (0, 0)}
+        copied = self.plane("a")
+        self.assertTrue(copied["already_in_main"])
+        self.assertEqual([i["branch"] for i in data["clean"]["check"]], ["a"])
+        unsure = {**copied, "nothing_to_add": False}  # As if the map's own trial merge had said otherwise.
+        self.assertEqual(next_actions.copied_commits([unsure]), [unsure])
+        self.assertEqual(next_actions.copied_commits([unsure], next_actions.to_check(data)), [])
+        self.assertNotIn("Ask the chat", dashboard.next_step(data))
 
     def test_a_merged_branch_is_still_safe(self) -> None:
         self.done("a")

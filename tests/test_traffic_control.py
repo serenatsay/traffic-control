@@ -136,7 +136,9 @@ class TrafficControlTests(GitFixture):
         self.commit(done, "done.txt", "done\n", "Add the done screen")
         html = Path(self.cli(self.repo, "map", "--once")["path"]).read_text(encoding="utf-8")
         self.assertIn("Add the done screen", html)
-        self.assertNotIn('id="clean"', html)
+        self.assertNotIn('value="traffic/done-task"', html)
+        # A task just started has no commits yet, so it is kept, and says why.
+        self.assertIn("It was made in the last day and has no commits yet", html)
         self.cli(self.repo, "merge", "Done task", "--apply")
         self.git(self.repo, "push", "origin", "main")
         html = Path(self.cli(self.repo, "map", "--once")["path"]).read_text(encoding="utf-8")
