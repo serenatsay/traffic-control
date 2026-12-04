@@ -45,6 +45,15 @@ def deploy_log(url: str = "https://abcd1234.shop.pages.dev") -> str:
     return f"2026-12-03T07:58:18.0Z {E}[32mDeployment complete!{E}[0m Take a peek over at {url}\n"
 
 
+def unsure_log(url: str = "https://abcd1234.shop.pages.dev") -> str:
+    """Wrangler's words when Cloudflare is slow to confirm: the address comes two lines later."""
+    return ("2026-12-04T00:54:22.0568993Z \u2728 Deployment complete! However, we couldn't ascertain the final status of your deployment.\n"
+            "2026-12-04T00:54:22.0569831Z \n"
+            f"2026-12-04T00:54:22.0570437Z \u26a1\ufe0f Visit your deployment at {url}\n"
+            "2026-12-04T00:54:22.0572212Z \u26a1\ufe0f Check the deployment details on the Cloudflare dashboard: "
+            "https://dash.cloudflare.com/***/pages/view/shop/abcd1234-f185\n")
+
+
 class FakeGitHub:
     """Runs newest first; run n has build job n1 and deploy job n2, deployment n5."""
 
@@ -240,6 +249,47 @@ class LiveSiteTests(unittest.TestCase):
                 live_site.clear_cache()
                 self.github = FakeGitHub()
                 self.github.add(3, "c" * 40, "new", conclusion="failure", states=("failure", "in_progress"), log=log)
+                self.two_deploys()
+                self.assert_unverified(self.check(), words)
+
+    def test_unsure_wrangler_log_still_gives_the_address(self) -> None:
+        for newest in (True, False):
+            with self.subTest(newest=newest):
+                live_site.clear_cache()
+                self.github = FakeGitHub()
+                self.github.add(2, self.new, "new", log=unsure_log() if newest else None)
+                self.github.add(1, self.old, "old", states=("inactive", "success", "in_progress"), log=None if newest else unsure_log())
+                result = self.check()
+                self.assertEqual((result["state"], result["sha"], result["url"]), ("live", self.new, "shop.pages.dev"))
+
+    def test_unsure_wrangler_log_with_a_bad_or_second_address(self) -> None:
+        echoed = "2026-12-04T00:54:20.0Z Visit your deployment at https://abcd1234.shop.pages.dev\n"
+        # None of these gives an address, so the site is never asked.
+        cases = [(unsure_log("https://abcd1234.shop.pages.dev.evil.com"), False), (unsure_log("https://www.example.com"), False),
+                 (unsure_log("https://abcd1234.shop.pages.dev and more"), False), (unsure_log().replace("Visit", "Not visit"), False),
+                 # The address only counts right after Wrangler's own words, not wherever the phrase appears.
+                 (echoed + "2026-12-04T00:54:22.0Z Deployment complete! However, we couldn't ascertain the final status.\n", False),
+                 (deploy_log() + unsure_log("https://abcd1234.other.pages.dev"), False)]
+        for log, _ in cases:
+            with self.subTest(log):
+                live_site.clear_cache()
+                self.github = FakeGitHub()
+                self.github.add(2, self.new, "new", log=log)
+                self.assert_unverified(self.check(), "site address")
+                self.assertEqual(self.site.requests, [])
+
+    def test_unsure_wrangler_log_crlf(self) -> None:
+        self.github.add(2, self.new, "new", log=unsure_log().replace("\n", "\r\n"))
+        self.assertEqual(self.check()["state"], "live")
+
+    def test_failed_run_with_unsure_log_is_not_ruled_out(self) -> None:
+        for name, words in (("new", "identical files"), ("", "cannot be ruled out")):
+            with self.subTest(name):
+                live_site.clear_cache()
+                self.github = FakeGitHub()
+                self.github.add(3, "c" * 40, name or "x", conclusion="failure", states=("failure", "in_progress"), log=unsure_log())
+                if not name:
+                    self.github.logs[31] = "2026-12-04T00:53:00.0Z nothing built\n"
                 self.two_deploys()
                 self.assert_unverified(self.check(), words)
 

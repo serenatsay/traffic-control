@@ -25,6 +25,11 @@ SHA = re.compile(r"[0-9a-f]{40}")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 BUILT = re.compile(r"^(?:\S+Z )?\s*(?:\S*/)?dist/(assets/\S+\.(?:js|css))(?=\s|$)", re.M)
 COMPLETE = re.compile(r"Deployment complete.*?https://[0-9a-f]+\.([a-z0-9][a-z0-9-]*\.pages\.dev)/?\s*$", re.M)
+# When Cloudflare is slow to confirm, Wrangler says so and gives the address a few lines later.
+# Only that address counts, so the same words printed anywhere else in the log cannot supply one.
+UNSURE = re.compile(
+    r"Deployment complete! However, we couldn't ascertain the final status[^\n]*\n(?:[^\n]*\n){0,3}?"
+    r"(?:\S+Z )?\W*Visit your deployment at https://[0-9a-f]+\.([a-z0-9][a-z0-9-]*\.pages\.dev)/?[ \t\r]*$", re.M)
 ASSET = re.compile(r"(?:^|/)(assets/.+\.(?:js|css))$")
 FINAL = {"success", "failure", "error", "inactive"}
 OFFLINE = "could not reach GitHub or the site"
@@ -167,7 +172,7 @@ def _read_facts(repo: str, run: int, attempt: int, deploy_job: int) -> Facts:
     if not all(logs.values()):
         raise Doubt(NO_LOG)
     assets = frozenset(name for text in logs.values() for name in BUILT.findall(text))
-    hosts = set(COMPLETE.findall(logs.get(deploy_job, "")))
+    hosts = {*COMPLETE.findall(logs.get(deploy_job, "")), *UNSURE.findall(logs.get(deploy_job, ""))}
     if len(hosts) > 1 or ("Deployment complete" in logs.get(deploy_job, "") and not hosts):
         raise Doubt(NO_HOST)
     return Facts(assets, next(iter(hosts), ""))
