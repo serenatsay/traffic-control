@@ -68,7 +68,7 @@ class StampTests(unittest.TestCase):
         changes = [
             {**base, "planes": [plane("a", **extra)]}
             for extra in ({"ahead": 2}, {"behind": 1}, {"unsaved": 1}, {"uploaded": (1, 1)}, {"missing": True},
-                          {"summary": "New"}, {"folder": "/x"}, {"agent": "codex"}, {"overlaps": {"b": ["f"]}}, {"already_in_main": True},
+                          {"summary": "New"}, {"folder": "/x"}, {"agent": "codex"}, {"overlaps": {"b": ["f"]}}, {"already_in_main": True}, {"nothing_to_add": True},
                           {"unsaved": 4}, {"unsaved": 4, "committed": match}, {"unsaved": 4, "committed": {**match, "same": 2}},
                           {"unsaved": 4, "committed": {**match, "ref": "main"}},
                           {"unsaved": 4, "copies": [{"name": "b", "folder": "/w/b", "same": 3}]},

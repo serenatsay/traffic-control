@@ -96,6 +96,8 @@ def unfinished_reason(snap: dict, branch: str, plane: dict | None) -> str:
         return NOT_COMMITTED
     if plane and plane["already_in_main"]:
         return f"GitHub's {target} has the same changes as a separate copy, but not its commits, so I can't be sure nothing is lost"
+    if plane and plane.get("nothing_to_add") and branch not in snap["on_github"]:
+        return f"Merging it would not change {target}, but GitHub's {target} doesn't have all its commits, so I can't be sure nothing is lost"
     if branch not in snap["on_github"]:
         return f"It isn't finished: GitHub's {target} doesn't have all its commits"
     return "It has no commits of its own that I can see, so I can't tell whether it is finished"

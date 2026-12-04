@@ -227,7 +227,9 @@ def extra_notes(group: list[dict], target: str, merge: bool = True) -> str:
     notes = ""
     for plane in group:
         place = f'"{clean(plane["name"])}"' if len(group) > 1 else "this task"
-        if plane.get("already_in_main"):
+        if plane.get("nothing_to_add"):
+            notes += f" The commits in {place} have nothing left to add to {target}, so only the uncommitted work matters."
+        elif plane.get("already_in_main"):
             notes += f" The commits in {place} look {already_there(target)}, so check whether anything is left to add."
         if plane["branch"] == "(no branch)":
             notes += f" The folder for {place} is not on a branch, so ask me about creating one before committing."
@@ -324,8 +326,9 @@ def unsaved_headline(planes: list[dict]) -> str | None:
 
 
 def copied_commits(planes: list[dict]) -> list[dict]:
-    """Tasks whose commits are in the target as separate copies, with nothing else to do first."""
-    return [p for p in planes if p.get("already_in_main") and not p["unsaved"] and not p["safe"]]
+    """Tasks whose commits look like separate copies of the target's, with nothing else to do first."""
+    # If a merge is known to change nothing, there is nothing to ask.
+    return [p for p in planes if p.get("already_in_main") and not any((p.get("nothing_to_add"), p["unsaved"], p["safe"]))]
 
 
 def copied_step(plane: dict, target: str, root: str) -> Step:

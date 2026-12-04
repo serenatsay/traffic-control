@@ -14,6 +14,7 @@ from pathlib import Path
 
 import map_clean
 import next_actions
+import trial_merge
 from map_assets import COPY_JS, CSS, LIVE_JS
 from map_clean_assets import CLEAN_CSS, CLEAN_JS
 from map_diagram import checked_text, diagram, upload_note  # noqa: F401  (used through this module)
@@ -102,7 +103,9 @@ def collect(
         head = tree.get("HEAD", "")
         counts = run(root, "rev-list", "--left-right", "--count", f"{base_ref}...{head}").split()
         behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (None, None)
-        committed = set(names(root, "diff", "--name-only", f"{base_ref}...{head}"))
+        nothing_to_add = bool(ahead) and branch != target and trial_merge.adds_nothing(root, base_ref, head)
+        # Edits that a merge would not bring in cannot clash with another task.
+        committed = set() if nothing_to_add else set(names(root, "diff", "--name-only", f"{base_ref}...{head}"))
         # "-" marks a commit whose same change is already in base under another commit.
         cherry = lines(root, "cherry", base_ref, head) if ahead else []
         task = by_branch.get(branch, {})
@@ -124,6 +127,7 @@ def collect(
             "chats": (chats or {}).get(branch, []) if branch else (loose_chats or {}).get(tree["worktree"], []),
             "head": head, "pending": unsaved, "deleted": deleted,
             "already_in_main": bool(cherry) and all(line.startswith("- ") for line in cherry),
+            "nothing_to_add": nothing_to_add,
             "unsaved": len(unsaved), "files": sorted(committed | unsaved),
             "is_main": branch == target,
             "uploaded": uploaded(root, head, target, heads or {}, branch) if branch and branch != target else None,
@@ -212,7 +216,7 @@ def command_list() -> str:
 KEY = (
     "<p><b>Key:</b> \u2460 numbers = suggested order for adding to main (\u2013 = nothing to add yet) &nbsp; \u2705 ready to test"
     " &nbsp; \U0001f504 needs newer changes from main &nbsp; \u26a0\ufe0f edits the same files as another task, or may be a copy of other work"
-    " &nbsp; \u270f\ufe0f not committed yet &nbsp; \U0001f4a4 no new work, or already in main as a separate copy &nbsp; \u2754 could not be checked &nbsp; \U0001f9f9 finished: its work is in main on GitHub"
+    " &nbsp; \u270f\ufe0f not committed yet &nbsp; \U0001f4a4 no new work, nothing left to add to main, or already in main as a separate copy &nbsp; \u2754 could not be checked &nbsp; \U0001f9f9 finished: its work is in main on GitHub"
     " &nbsp; \u2601\ufe0f uploaded to GitHub</p>"
     "<p>A <b>commit</b> is a saved checkpoint. <b>new</b> = checkpoints only this task has."
     " <b>missing from main</b> = checkpoints on main this task doesn't have yet.</p>"

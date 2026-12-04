@@ -11,8 +11,9 @@ from map_chats import paste_title
 
 
 def can_queue(plane: dict) -> bool:
-    """Committed work that is not in the target yet, in a folder that is still there."""
-    return bool(plane["ahead"]) and not any((plane["unsaved"], plane["missing"], plane["safe"], plane.get("already_in_main")))
+    """Committed work that would change the target, in a folder that is still there."""
+    done = plane.get("already_in_main") or plane.get("nothing_to_add")
+    return bool(plane["ahead"]) and not any((plane["unsaved"], plane["missing"], plane["safe"], done))
 
 
 def merge_rank(plane: dict) -> tuple[bool, int, int, str]:

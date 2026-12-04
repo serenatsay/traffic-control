@@ -367,6 +367,11 @@ class DrawTests(unittest.TestCase):
         for name in ("main", "master", "trunk", "develop"):
             self.assertEqual(dashboard.upload_note({"uploaded": (1, 1)}, name), f"Uploaded to GitHub, but not in {name} yet")
 
+    def test_uploaded_note_does_not_contradict_nothing_left_to_add(self) -> None:
+        plane = {"nothing_to_add": True, "uploaded": (2, 2)}
+        self.assertEqual(dashboard.upload_note(plane, "main"), "Its commits are uploaded to GitHub")
+        self.assertEqual(dashboard.upload_note({**plane, "uploaded": (1, 2)}, "main"), "1 of 2 commits uploaded to GitHub")
+
     def test_long_target_names_stay_inside_the_box(self) -> None:
         for name in ("production-main", "W" * 14):
             self.assertLessEqual(dashboard.width(dashboard.upload_note({"uploaded": (1, 1)}, name), 13), 290)

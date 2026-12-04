@@ -19,7 +19,8 @@ def count_line(plane: dict) -> str:
     ahead, behind = plane.get("ahead"), plane.get("behind")
     if ahead is None or behind is None:
         return "Could not count its commits"
-    parts = [*([f"{ahead} new"] if ahead else []), *([f"missing {behind} from main"] if behind else [])]
+    new = "No new changes" if plane.get("nothing_to_add") else f"{ahead} new"
+    parts = [*([new] if ahead else []), *([f"missing {behind} from main"] if behind else [])]
     return " \u00b7 ".join(parts) or "No new commits"
 
 

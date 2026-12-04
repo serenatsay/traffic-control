@@ -36,6 +36,8 @@ def status(plane: dict, target: str = "main", owner: str = "") -> tuple[str, str
         return "#e09a00", *next_actions.uncommitted_status(plane, owner)
     if plane["safe"]:
         return "#0f8a8a", "\U0001f9f9", "Safe to delete: this work is already on GitHub"
+    if plane.get("nothing_to_add"):
+        return "#5b7cfa", "\U0001f4a4", f"Nothing left to add to {target}"
     if plane.get("already_in_main"):
         return "#5b7cfa", "\U0001f4a4", f"Its commits are {next_actions.already_there(target)}"
     if plane["ahead"] is None:
@@ -57,6 +59,8 @@ def upload_note(plane: dict, target: str) -> str:
     done, total = plane.get("uploaded") or (0, 0)
     if not done:
         return ""
+    if done == total and plane.get("nothing_to_add"):
+        return "Its commits are uploaded to GitHub"
     if done == total:
         before, after = "Uploaded to GitHub, but not in ", " yet"
         room = 290 - width(before + after, 13)  # The box is 290 wide after the icon.
