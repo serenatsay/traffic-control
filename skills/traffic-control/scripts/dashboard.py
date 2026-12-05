@@ -13,6 +13,7 @@ from html import escape
 from pathlib import Path
 
 import integration
+import map_chats
 import map_clean
 import next_actions
 import trial_merge
@@ -21,6 +22,8 @@ from map_clean_assets import CLEAN_CSS, CLEAN_JS
 from map_diagram import checked_text, diagram, upload_note  # noqa: F401  (used through this module)
 from map_steps import build_steps, can_queue, merge_rank, queued, step_list
 from map_text import clean, width  # noqa: F401
+
+MADE_UP = re.compile(r"claude/[a-z]+-[a-z]+-[0-9a-f]{6}")
 
 
 def run(path: Path, *args: str, stdin: str | None = None) -> str:
@@ -41,8 +44,16 @@ def names(path: Path, *args: str) -> list[str]:
     return [name for name in run(path, *args, "-z").split("\0") if name]
 
 
+def made_up(branch: str) -> bool:
+    """A name Claude Desktop picked by itself, like claude/objective-yalow-f03fd7, which says nothing about the work."""
+    return bool(MADE_UP.fullmatch(branch))
+
+
 def name_choices(plane: dict, title: str) -> list[str]:
     """Names to show for a task, shortest first."""
+    if not title and made_up(plane["branch"]):
+        chat = map_chats.primary(plane)
+        title = chat["title"] if chat else ""
     if plane["branch"] != "(no branch)":
         return [clean(title), clean(f"{title} ({plane['branch']})")] if title else [clean(plane["branch"])]
     parts = [part for part in Path(plane["folder"]).parts if part != "/"]

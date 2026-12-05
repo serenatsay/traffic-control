@@ -201,6 +201,44 @@ class MeasureTests(unittest.TestCase):
         self.assertTrue(39 <= gap <= 55, gap)
 
 
+def chat(title: str, archived: bool = False, **extra) -> dict:
+    return {"app": "claude", "title": title, "archived": archived, **extra}
+
+
+class NameTests(unittest.TestCase):
+    AUTO = "claude/objective-yalow-f03fd7"
+
+    def test_made_up_branch_shows_its_chat_title(self) -> None:
+        choices = dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x", "chats": [chat("Fix the login page")]}, "")
+        self.assertEqual(choices, ["Fix the login page", f"Fix the login page ({self.AUTO})"])
+
+    def test_made_up_branch_with_no_chat_keeps_the_branch(self) -> None:
+        self.assertEqual(dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x", "chats": []}, ""), [self.AUTO])
+        self.assertEqual(dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x"}, ""), [self.AUTO])
+
+    def test_made_up_branch_with_untitled_chat_keeps_the_branch(self) -> None:
+        self.assertEqual(dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x", "chats": [chat("")]}, ""), [self.AUTO])
+
+    def test_chat_title_comes_from_the_chat_the_map_shows(self) -> None:
+        chats = [chat("Old idea", archived=True), chat("Current work"), chat("Found nearby", found=True)]
+        self.assertEqual(dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x", "chats": chats}, "")[0], "Current work")
+
+    def test_task_title_still_wins(self) -> None:
+        plane = {"branch": self.AUTO, "folder": "/w/x", "chats": [chat("Chat name")]}
+        self.assertEqual(dashboard.name_choices(plane, "Task name")[0], "Task name")
+
+    def test_branch_someone_named_is_kept(self) -> None:
+        for branch in ("feature/login", "claude/fix-login-page", "claude/branch-overlap-prevention-95f1f4", "main-abc123"):
+            with self.subTest(branch=branch):
+                plane = {"branch": branch, "folder": "/w/x", "chats": [chat("Chat name")]}
+                self.assertEqual(dashboard.name_choices(plane, ""), [branch])
+
+    def test_two_chats_with_one_title_fall_back_to_their_branches(self) -> None:
+        planes = [{"branch": f"claude/quiet-{who}-a1b2c3", "folder": f"/w/{who}", "chats": [chat("Tidy up")]} for who in ("curie", "bohr")]
+        names = dashboard.unique_names([dashboard.name_choices(p, "") for p in planes])
+        self.assertEqual(names, ["Tidy up (claude/quiet-curie-a1b2c3)", "Tidy up (claude/quiet-bohr-a1b2c3)"])
+
+
 class CopyTests(unittest.TestCase):
     def test_map_shows_only_what_can_be_done_now(self) -> None:
         data = project(plane("a"), plane("b", behind=1), plane("u", unsaved=1), plane("v", unsaved=2), plane("z", ahead=0, safe=True))
