@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/traffic-control/scripts"))
 import dashboard  # noqa: E402
+import map_chats  # noqa: E402
 import map_diagram  # noqa: E402
 import map_steps  # noqa: E402
 import map_text  # noqa: E402
@@ -237,6 +238,22 @@ class NameTests(unittest.TestCase):
         planes = [{"branch": f"claude/quiet-{who}-a1b2c3", "folder": f"/w/{who}", "chats": [chat("Tidy up")]} for who in ("curie", "bohr")]
         names = dashboard.unique_names([dashboard.name_choices(p, "") for p in planes])
         self.assertEqual(names, ["Tidy up (claude/quiet-curie-a1b2c3)", "Tidy up (claude/quiet-bohr-a1b2c3)"])
+
+    def test_chat_line_does_not_repeat_the_name(self) -> None:
+        for name in ("Fix the login page", f"Fix the login page ({self.AUTO})"):
+            with self.subTest(name=name):
+                row = {"name": name, "branch": self.AUTO, "chats": [chat("Fix the login page")]}
+                self.assertEqual(map_chats.words(row), ("", "Claude chat"))
+                self.assertNotIn("Fix the login page<", map_chats.chat_line(row))
+                self.assertIn('title="Fix the login page (Claude)"', map_chats.chat_line(row))
+
+    def test_chat_line_keeps_its_small_print_under_a_chat_name(self) -> None:
+        row = {"name": "Tidy up", "branch": self.AUTO, "chats": [chat("Old", archived=True), chat("Tidy up", found=True)]}
+        self.assertEqual(map_chats.words(row), ("", "Claude chat · in this folder · 1 more chat"))
+
+    def test_chat_line_keeps_a_title_that_differs_from_the_name(self) -> None:
+        row = {"name": "Task name", "branch": "feature/x", "chats": [chat("Chat name")]}
+        self.assertEqual(map_chats.words(row), ("Chat name", ""))
 
 
 class CopyTests(unittest.TestCase):
