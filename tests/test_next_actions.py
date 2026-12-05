@@ -552,5 +552,64 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(self.collect()["queue"], [])
 
 
+    def test_stacked_tasks_queue_only_the_outermost(self) -> None:
+        a = self.task("a")
+        self.commit(a, "one", "a\n")
+        self.git(self.repo, "worktree", "add", "-b", "b", str(self.base / "b"), "a")
+        self.commit(self.base / "b", "two", "b\n")
+        self.git(self.repo, "worktree", "add", "-b", "c", str(self.base / "c"), "b")
+        self.commit(self.base / "c", "one", "c\n")
+        data = self.collect()
+        planes = {p["name"]: p for p in data["planes"]}
+        self.assertEqual(data["queue"], ["c"])
+        self.assertEqual(planes["c"]["includes"], ["a", "b"])
+        self.assertEqual(planes["a"]["inside"], ["b", "c"])
+        self.assertEqual(planes["c"]["overlaps"], {})
+        self.assertEqual(say(planes["a"]), "Already part of c. Merging c brings this in too")
+        page = plain(dashboard.page(data))
+        self.assertIn("This also brings in a and b, which it was built on", page)
+        self.assertNotIn("Another task edits these files too", page)
+
+    def test_unrelated_tasks_still_overlap(self) -> None:
+        for name in ("a", "b"):
+            self.commit(self.task(name), "one", f"{name}\n")
+        planes = self.planes()
+        self.assertEqual(planes["a"]["overlaps"], {"b": ["one"]})
+        self.assertEqual(planes["a"]["includes"], [])
+        self.assertEqual(planes["a"]["inside"], [])
+
+    def test_stacked_inner_is_queued_when_outer_has_unsaved_work(self) -> None:
+        a = self.task("a")
+        self.commit(a, "one", "a\n")
+        self.git(self.repo, "worktree", "add", "-b", "b", str(self.base / "b"), "a")
+        self.commit(self.base / "b", "two", "b\n")
+        (self.base / "b" / "two").write_text("unsaved\n")
+        self.assertEqual(self.collect()["queue"], ["a"])
+
+
+    def test_unsaved_edits_between_stacked_tasks_still_overlap(self) -> None:
+        a = self.task("a")
+        self.commit(a, "one", "a\n")
+        self.git(self.repo, "worktree", "add", "-b", "b", str(self.base / "b"), "a")
+        self.commit(self.base / "b", "two", "b\n")
+        (a / "two").write_text("unsaved in a\n")
+        planes = self.planes()
+        self.assertEqual(planes["b"]["overlaps"], {"a": ["two"]})
+
+
+class StackingTest(unittest.TestCase):
+    def test_tasks_sharing_a_name_are_told_apart_by_folder(self) -> None:
+        import stacking
+
+        inner = plane("T", folder="/work/t1", inside_at=["/work/z1"])
+        twin = plane("T", folder="/work/t2")
+        outer = plane("Z", folder="/work/z1", includes_at=["/work/t1"])
+        other_z = plane("Z", folder="/work/z2")
+        self.assertEqual(stacking.outermost([inner, twin, other_z]), [inner, twin, other_z])
+        self.assertEqual(stacking.outermost([inner, twin, outer]), [twin, outer])
+        covered = stacking.mark_covered([inner, twin, outer], [twin, outer])
+        self.assertEqual([p["covered_by"] for p in covered], ["Z", "", ""])
+
+
 if __name__ == "__main__":
     unittest.main()

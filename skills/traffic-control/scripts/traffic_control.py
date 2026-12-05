@@ -273,6 +273,14 @@ def with_rules(data: dict[str, Any], key: str, view: dict[str, Any], agent: str 
     return {**view, "task_rules": rules}
 
 
+def with_warnings(root: Path, result: dict[str, Any]) -> dict[str, Any]:
+    """The start or resume result, with plain warnings when the task is not starting cleanly from main."""
+    use_scripts()
+    import stacking
+
+    return {**result, "warnings": stacking.start_warnings(root, Path(result["folder"]), worktrees(root), result["target"])}
+
+
 def report(args: argparse.Namespace, root: Path, common: Path) -> dict[str, Any]:
     use_scripts()
     import task_report
@@ -1105,6 +1113,7 @@ def render(result: dict[str, Any]) -> str:
             lines.append("This conversation is already in the task folder.")
         elif result["action"] == "reused":
             lines.append("This task already exists. Continue in its folder instead of creating another copy.")
+        lines += [f"Heads up: {warning}" for warning in result.get("warnings", [])]
     elif result["action"] == "handoff_saved":
         lines.append("Handoff note saved for the next conversation.")
     elif result["action"] == "ready_to_merge":
@@ -1196,6 +1205,8 @@ def main() -> int:
         handlers = {"start": start, "resume": resume, "status": status, "handoff": handoff, "link": link, "merge": merge, "clean": clean, "preview": preview, "map": show_map,
                     "report": report, "integrate": integrate}
         result = handlers[args.command](args, root, common)
+        if args.command in {"start", "resume"}:
+            result = with_warnings(root, result)
     except TrafficError as exc:
         if args.json:
             print(json.dumps({"error": str(exc), **exc.details}, ensure_ascii=False))

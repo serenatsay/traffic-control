@@ -64,6 +64,9 @@ def queue_step(plane: dict, position: int, target: str) -> Step:
         files = sorted({f for shared in plane["overlaps"].values() for f in shared})
         more = f" and {len(files) - 3} more" if len(files) > 3 else ""
         after = f"<p>Another task edits these files too, so check them carefully: {escape(', '.join(files[:3]))}{more}.</p>"
+    if plane.get("includes"):
+        built_on = next_actions.and_list(plane["includes"])
+        after += f"<p>This also brings in {escape(built_on)}, which it was built on. You don't need to merge those separately.</p>"
     name = escape(target)
     after += f"<p>When the tests pass, add it to {name} (merge) and send it to GitHub (push). If you use pull requests, merge on GitHub, then get the newest {name} onto your Mac.</p>"
     return Step(QUEUE, f"<b>{escape(plane['name'])}</b>.{later}", Box(CHAT, message, plane["name"], chat=paste_title(plane)), after, plane["folder"])

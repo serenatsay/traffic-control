@@ -40,6 +40,9 @@ def status(plane: dict, target: str = "main", owner: str = "") -> tuple[str, str
         return "#5b7cfa", "\U0001f4a4", f"Nothing left to add to {target}"
     if plane.get("already_in_main"):
         return "#5b7cfa", "\U0001f4a4", f"Its commits are {next_actions.already_there(target)}"
+    if plane.get("covered_by"):
+        outer = clean(plane["covered_by"])
+        return "#5b7cfa", "\U0001f517", f"Already part of {outer}. Merging {outer} brings this in too"
     if plane["ahead"] is None:
         return "#8a8f98", "\u2754", f"Could not compare it with {target}"
     if not plane["ahead"]:

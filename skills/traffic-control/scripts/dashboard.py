@@ -15,6 +15,7 @@ from pathlib import Path
 import integration
 import map_clean
 import next_actions
+import stacking
 import trial_merge
 from map_assets import COPY_JS, CSS, LIVE_JS
 from map_clean_assets import CLEAN_CSS, CLEAN_JS
@@ -113,7 +114,7 @@ def overlaps(plane: dict, planes: list[dict]) -> dict[str, list[str]]:
     return {
         other["name"]: shared
         for other in planes
-        if other is not plane and (shared := sorted(set(plane["files"]) & set(other["files"])))
+        if other is not plane and (shared := stacking.shared_files(plane, other))
     }
 
 
@@ -167,10 +168,12 @@ def collect(
     flying = [{**plane, "name": name} for plane, name in zip(flying, unique_names(choices))]
     next_actions.mark_copies(flying)
     next_actions.mark_committed(flying, root, target, run)
-    for plane in flying:
-        plane["overlaps"] = overlaps(plane, flying)
+    flying = stacking.mark_stacks(flying, root)
+    flying = [{**plane, "overlaps": overlaps(plane, flying)} for plane in flying]
     # Suggested order: committed and saved work only, least overlap and smallest first.
-    queue = sorted(filter(can_queue, flying), key=merge_rank)
+    # A task built on another one brings it in, so only the outermost of a stack is queued.
+    queue = stacking.outermost(sorted(filter(can_queue, flying), key=merge_rank))
+    flying = stacking.mark_covered(flying, queue)
     import clean_check
 
     finished = clean_check.survey(root, tasks, trees, target, base_ref, flying, chats or {})

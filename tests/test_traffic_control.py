@@ -213,6 +213,38 @@ class TrafficControlTests(GitFixture):
         self.assertEqual(adopted["branch"], "traffic/logo-animation")
         self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").stdout.split("worktree ")) - 1, 2)
 
+    def test_adopting_a_worktree_built_on_unfinished_work_warns(self) -> None:
+        self.git(self.repo, "switch", "-c", "dashboard-fix")
+        self.commit(self.repo, "feature.txt", "unfinished\n", "Unfinished work")
+        linked = self.base / "claude-worktree"
+        self.git(self.repo, "worktree", "add", "-b", "claude/new-idea", str(linked), "dashboard-fix")
+        adopted = self.cli(linked, "start", "New idea", "--agent", "claude")
+        self.assertEqual(adopted["action"], "adopted")
+        self.assertEqual(len(adopted["warnings"]), 2)
+        self.assertIn("built on top of 'dashboard-fix'", adopted["warnings"][0])
+        self.assertIn("main project folder", adopted["warnings"][1])
+        self.assertIn("switch main", adopted["warnings"][1])
+        text = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(linked), "resume", "New idea"], capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertIn("Heads up: This folder is built on top of 'dashboard-fix'", text)
+
+    def test_starting_from_main_has_no_warnings(self) -> None:
+        created = self.cli(self.repo, "start", "Grammar quiz")
+        self.assertEqual(created["warnings"], [])
+        linked = self.base / "claude-worktree"
+        self.git(self.repo, "worktree", "add", "-b", "claude/plain", str(linked), "main")
+        self.assertEqual(self.cli(linked, "start", "Plain", "--agent", "claude")["warnings"], [])
+
+    def test_main_folder_on_unfinished_branch_warns_when_creating(self) -> None:
+        self.git(self.repo, "switch", "-c", "dashboard-fix")
+        self.commit(self.repo, "feature.txt", "unfinished\n", "Unfinished work")
+        created = self.cli(self.repo, "start", "Grammar quiz")
+        self.assertEqual(created["action"], "created")
+        self.assertEqual(self.git(Path(created["folder"]), "log", "-1", "--format=%s").stdout.strip(), "Initial commit")
+        self.assertEqual(len(created["warnings"]), 1)
+        self.assertIn("is on 'dashboard-fix', not main", created["warnings"][0])
+
     def test_invalid_base_does_not_change_detached_worktree_or_record_task(self) -> None:
         linked = self.base / "claude-worktree"
         self.git(self.repo, "worktree", "add", "--detach", str(linked), "main")

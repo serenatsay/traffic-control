@@ -43,9 +43,11 @@ When several chats work at once, only one of them brings work together: you ask 
 
 Traffic Control does not require a coordinator chat or a dashboard. It does not use or show the contents of other conversations. Use a handoff note when moving work from one conversation to another.
 
+If a task's folder was built on another branch that isn't in main yet, or your main project folder is sitting on a feature branch, `start` and `resume` say so. That is the usual way work from one chat leaks into the next.
+
 ## Dashboard
 
-Say `/traffic-control map` (`$traffic-control map` in Codex) to open a one-page branch map of this project: your next step, a numbered merge order, worktrees, new and missing commits, shared files, how much of each task is uploaded to GitHub, and the git tree. It checks for changes every 10 seconds for up to 8 hours; say `map stop` to end it sooner.
+Say `/traffic-control map` (`$traffic-control map` in Codex) to open a one-page branch map of this project: your next step, a numbered merge order, worktrees, new and missing commits, shared files, branches that were built on top of other unfinished branches, how much of each task is uploaded to GitHub, and the git tree. It checks for changes every 10 seconds for up to 8 hours; say `map stop` to end it sooner.
 
 Each task shows one message to paste when there is something you can do now. If uncommitted work matches main, another branch or another folder, the map says so and asks for a comparison before anything is committed. It also says when a task's commits are already in main as separate copies. "Nothing left to add to main" means merging the branch would change no files; it does not mean the branch is safe to delete, because some of its commits may exist only on your Mac.
 
