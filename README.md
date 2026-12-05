@@ -53,6 +53,8 @@ Each task shows one message to paste when there is something you can do now. If 
 
 The map also shows which chat belongs to each branch, so you know where to paste. Chats link themselves when they use Traffic Control inside a task's folder. For any other branch, say `/traffic-control link "Grammar quiz"` (or the branch name) in the chat that is working on it. A Codex chat that works in exactly a task's folder shows up without linking, marked "in this folder". Chats in your main project folder never do, because many share it, and Claude chats still need to link. Nothing is guessed: otherwise the map says "Chat not linked". Traffic Control looks up only each chat's folder (Codex only), name and whether it is archived, in the Codex and Claude apps' own files on your Mac. It never changes those files.
 
+If the project is on GitHub and you are signed in to the GitHub CLI, each branch with a pull request shows its number and state, such as **PR #4 open**, linked to GitHub. It checks about once a minute and only reads.
+
 If the project deploys to Cloudflare Pages through a GitHub Actions workflow, and you are signed in to the GitHub CLI, the map also shows a **Live site** row. It names a live commit only when the public site's files match that deploy's build; otherwise it says "Not verified". It checks about once a minute and never deploys.
 
 ## Install

@@ -274,12 +274,13 @@ class WatchTests(unittest.TestCase):
         def sleep(_seconds):
             now[0] = next(clock, 1e9)
 
-        def draw(_root, _common, _refresh, _live, heads):
+        def draw(_root, _common, _refresh, _live, heads, _pulls=None):
             drawn.append(heads)
 
         now[0] = next(clock)
         with mock.patch.object(tc, "time", mock.Mock(monotonic=lambda: now[0], sleep=sleep)), \
-                mock.patch.object(tc, "LiveSite"), mock.patch.object(tc, "git_ok", return_value=False), \
+                mock.patch.object(tc, "LiveSite"), mock.patch.object(tc, "PullRequests"), \
+                mock.patch.object(tc, "git_ok", return_value=False), \
                 mock.patch.object(tc, "remote_heads", side_effect=[answer for _, answer in steps]), \
                 mock.patch.object(tc, "write_dashboard", side_effect=draw):
             tc.watch_dashboard(argparse.Namespace(interval=10), Path("."), Path("."))
@@ -295,16 +296,35 @@ class WatchTests(unittest.TestCase):
     def test_once_asks_github_and_the_first_page_does_not(self) -> None:
         with mock.patch.object(tc, "remote_heads", return_value={"t": "a"}) as ask, \
                 mock.patch.object(tc, "check_live_site", return_value=None), \
+                mock.patch.object(tc, "pull_requests_now", return_value={"t": {"number": 1}}) as pulls, \
                 mock.patch.object(tc, "write_dashboard", return_value=Path("x")) as write:
             tc.show_map(argparse.Namespace(watch=False, once=True), Path("."), Path("."))
             self.assertEqual(write.call_args.kwargs["heads"], {"t": "a"})
+            self.assertEqual(write.call_args.kwargs["pulls"], {"t": {"number": 1}})
+            pulls.reset_mock()
             ask.reset_mock()
             write.side_effect = RuntimeError("stop here")
             with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(RuntimeError, "stop here"):
                 tc.show_map(argparse.Namespace(watch=False, once=False, stop=False, interval=10), Path("."), Path(folder))
             ask.assert_not_called()
+            pulls.assert_not_called()
             self.assertEqual(write.call_args.args[2:], (10,))
             self.assertEqual(write.call_args.kwargs, {})
+
+
+class PullRequestTimingTests(unittest.TestCase):
+    def test_asks_once_a_minute_and_drops_an_old_answer(self) -> None:
+        now = [0.0]
+        answers = iter([{"t": 1}, None, None, None])
+        with mock.patch.object(tc, "time", mock.Mock(monotonic=lambda: now[0])), \
+                mock.patch.object(tc, "pull_requests_now", side_effect=lambda _root: next(answers)) as ask:
+            pulls = tc.PullRequests(Path("."))
+            seen = []
+            for moment in (0, 30, 60, 120, 181, 240):
+                now[0] = moment
+                seen.append(pulls.latest())
+        self.assertEqual(seen, [{"t": 1}, {"t": 1}, {"t": 1}, {"t": 1}, None, None])
+        self.assertEqual(ask.call_count, 4)
 
 
 class WriteTests(RepoCase):

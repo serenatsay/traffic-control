@@ -973,8 +973,33 @@ def remote_heads(root: Path) -> dict[str, str] | None:
     return {match[2]: match[1] for match in found if match}
 
 
+def pull_requests_now(root: Path) -> dict[str, dict] | None:
+    """Pull requests on GitHub by branch, or None if GitHub could not be asked. Read-only."""
+    use_scripts()
+    import pull_requests
+
+    return pull_requests.fetch(root)
+
+
+class PullRequests:
+    """Asks GitHub for pull requests about once a minute; an answer that is too old is dropped."""
+
+    def __init__(self, root: Path) -> None:
+        self.root, self.answer, self.answered, self.asked = root, None, float("-inf"), float("-inf")
+
+    def latest(self) -> dict[str, dict] | None:
+        now = time.monotonic()
+        if now - self.asked >= LIVE_CHECK_SECONDS:
+            self.asked = now
+            found = pull_requests_now(self.root)
+            if found is not None:
+                self.answer, self.answered = found, now
+        return self.answer if now - self.answered <= LIVE_STALE_SECONDS else None
+
+
 def write_dashboard(
     root: Path, common: Path, refresh: int | None = None, live: dict[str, Any] | None = None, heads: dict[str, str] | None = None,
+    pulls: dict[str, dict] | None = None,
 ) -> Path:
     use_scripts()
     import dashboard
@@ -988,7 +1013,7 @@ def write_dashboard(
     chats = branch_chats(root, data, trees)
     _, target = choose_base(root, None)
     output = common / "traffic-control-dashboard.html"
-    snapshot = dashboard.collect(root, tasks, trees, target, heads, chats.shown, chats.loose)
+    snapshot = dashboard.collect(root, tasks, trees, target, heads, chats.shown, chats.loose, pulls)
     snapshot["refresh"] = refresh
     snapshot["integrator"] = holder
     snapshot["live"] = live
@@ -1007,6 +1032,7 @@ def watch_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[
         raise TrafficError("Use an interval of at least 10 seconds.")
     started = False
     live = LiveSite(root)
+    pulls = PullRequests(root)
     heads, heads_seen = None, 0.0
     deadline = time.monotonic() + MAP_HOURS * 3600
     try:
@@ -1019,7 +1045,7 @@ def watch_dashboard(args: argparse.Namespace, root: Path, common: Path) -> dict[
                     heads, heads_seen = newest, time.monotonic()
                 elif time.monotonic() - heads_seen > LIVE_STALE_SECONDS:
                     heads = None
-                write_dashboard(root, common, args.interval, live.latest(), heads)
+                write_dashboard(root, common, args.interval, live.latest(), heads, pulls.latest())
                 started = True
             except (TrafficError, OSError, subprocess.TimeoutExpired) as exc:
                 if not started:
@@ -1051,7 +1077,7 @@ def show_map(args: argparse.Namespace, root: Path, common: Path) -> dict[str, An
     state = common / "traffic-control-map.json"
     path = common / "traffic-control-dashboard.html"
     if args.once:
-        return {"action": "map", "path": str(write_dashboard(root, common, live=check_live_site(root), heads=remote_heads(root)))}
+        return {"action": "map", "path": str(write_dashboard(root, common, live=check_live_site(root), heads=remote_heads(root), pulls=pull_requests_now(root)))}
     # Always replace an older updater, so there is only one and it runs the installed code.
     with preview_lock(common):
         stopped = stop_map(state)

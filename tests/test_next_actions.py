@@ -597,6 +597,27 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(planes["b"]["overlaps"], {"a": ["two"]})
 
 
+    def test_pull_requests_are_attached_by_branch(self) -> None:
+        self.commit(self.task("a"), "one", "a\n")
+        found = {"a": {"number": 3, "state": "open", "url": "https://github.com/o/r/pull/3"}}
+        data = dashboard.collect(self.repo, {}, traffic_control.worktrees(self.repo), "main", pulls=found)
+        self.assertEqual(data["planes"][0]["pull"]["number"], 3)
+        self.assertIsNone(self.collect()["planes"][0]["pull"])
+
+    def test_finished_pull_request_from_an_earlier_branch_of_the_same_name_is_hidden(self) -> None:
+        folder = self.task("a")
+        self.commit(folder, "one", "a\n")
+        old_head = self.git(folder, "rev-parse", "HEAD").strip()
+        merged = {"a": {"number": 3, "state": "merged", "url": "https://github.com/o/r/pull/3", "head": old_head}}
+        trees = traffic_control.worktrees(self.repo)
+        self.assertEqual(dashboard.collect(self.repo, {}, trees, "main", pulls=merged)["planes"][0]["pull"]["number"], 3)
+        self.git(folder, "reset", "--hard", "main")
+        self.commit(folder, "two", "fresh start\n")
+        trees = traffic_control.worktrees(self.repo)
+        self.assertIsNone(dashboard.collect(self.repo, {}, trees, "main", pulls=merged)["planes"][0]["pull"])
+        reopened = {"a": {**merged["a"], "state": "open"}}
+        self.assertEqual(dashboard.collect(self.repo, {}, trees, "main", pulls=reopened)["planes"][0]["pull"]["number"], 3)
+
 class StackingTest(unittest.TestCase):
     def test_tasks_sharing_a_name_are_told_apart_by_folder(self) -> None:
         import stacking

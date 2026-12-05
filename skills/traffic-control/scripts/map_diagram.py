@@ -10,7 +10,7 @@ from map_boxes import MAIN, TERMINAL, Step, copy_box
 from map_chats import chat_height, chat_line, spot_height, spot_line
 from map_clean import on_map
 from map_steps import build_steps, map_box, message_owner, queued, waiting_on_main
-from map_text import clean, clip, count_line, fit, line_count, width
+from map_text import clean, clip, count_html, count_line, fit, line_count, width
 
 
 def remote_sentence(data: dict) -> str:
@@ -269,7 +269,7 @@ def row_words(plane: dict, steps: list[Step], target: str, number: int, spot: tu
     hint = f"{name}: {clean(plane['folder'])}"
     return (
         f'<div class="name" style="{place(NAME_X, *spot)}" title="{escape(hint)}">'
-        f'{turn}<b>{escape(name)}</b>{spot_line(plane)}{chat_line(plane)}<span class="counts">{count_line(plane)}</span></div>'
+        f'{turn}<b>{escape(name)}</b>{spot_line(plane)}{chat_line(plane)}<span class="counts">{count_html(plane)}</span></div>'
         f'<div class="side" style="{place(STATUS_X, *spot)}"><div class="st" style="--c:{colour}22">'
         f'<span class="ico" aria-hidden="true">{icon}</span><span class="say">{escape(sentence, quote=False)}{small}</span></div>'
         f'{copy_box(box, "on-map") if box else ""}</div>'

@@ -109,6 +109,16 @@ def branch_files(root: Path, base_ref: str, head: str, ahead: int | None, is_tas
     return nothing_to_add, set() if nothing_to_add else set(names(root, "diff", "--name-only", f"{base_ref}...{head}"))
 
 
+def own_pull(root: Path, pull: dict | None, head: str) -> dict | None:
+    """The pull request, unless it is a finished one from an earlier use of the same branch name."""
+    if not pull or pull["state"] == "open" or not pull.get("head"):
+        return pull
+    held = subprocess.run(
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", pull["head"], head], capture_output=True, check=False,
+    ).returncode == 0
+    return pull if held else None
+
+
 def overlaps(plane: dict, planes: list[dict]) -> dict[str, list[str]]:
     """Each other task's name, with the files it shares with this one."""
     return {
@@ -121,6 +131,7 @@ def overlaps(plane: dict, planes: list[dict]) -> dict[str, list[str]]:
 def collect(
     root: Path, tasks: dict, trees: list[dict], target: str, heads: dict[str, str] | None = None,
     chats: dict[str, list[dict]] | None = None, loose_chats: dict[str, list[dict]] | None = None,
+    pulls: dict[str, dict] | None = None,
 ) -> dict:
     """chats is by branch. loose_chats is by folder, for folders with no branch."""
     by_branch = {task["branch"]: task for task in tasks.values()}
@@ -162,6 +173,7 @@ def collect(
             "is_main": branch == target,
             "uploaded": uploaded(root, head, target, heads or {}, branch) if branch and branch != target else None,
             "summary": " ".join(summary.split()), "safe": safe,
+            "pull": own_pull(root, (pulls or {}).get(branch) if branch and branch != target else None, head),
         })
     flying = [p for p in planes if not p["is_main"]]
     choices = [name_choices(p, by_branch.get(p["branch"], {}).get("title") or "") for p in flying]

@@ -15,13 +15,35 @@ def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def count_line(plane: dict) -> str:
+def commit_counts(plane: dict) -> str:
     ahead, behind = plane.get("ahead"), plane.get("behind")
     if ahead is None or behind is None:
         return "Could not count its commits"
     new = "No new changes" if plane.get("nothing_to_add") else f"{ahead} new"
     parts = [*([new] if ahead else []), *([f"missing {behind} from main"] if behind else [])]
     return " \u00b7 ".join(parts) or "No new commits"
+
+
+def count_line(plane: dict) -> str:
+    """Commit counts, then its pull request if it has one."""
+    counted = commit_counts(plane)
+    return f"{counted} \u00b7 {pull_text(plane)}" if plane.get("pull") else counted
+
+
+def pull_text(plane: dict) -> str:
+    """Its pull request on GitHub, such as "PR #4 open", or nothing."""
+    pull = plane.get("pull")
+    return f"PR #{pull['number']} {pull['state']}" if pull else ""
+
+
+def count_html(plane: dict) -> str:
+    """count_line as HTML, with the pull request linked to GitHub."""
+    pull = plane.get("pull")
+    if not pull or not str(pull.get("url", "")).startswith("https://github.com/"):
+        return escape(count_line(plane))
+    words = escape(pull_text(plane))
+    link = f'<a href="{escape(pull["url"])}" target="_blank" rel="noopener">{words}</a>'
+    return f"{escape(commit_counts(plane))} \u00b7 {link}"
 
 
 def short(text: str, limit: int) -> str:
