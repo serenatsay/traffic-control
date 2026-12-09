@@ -6,7 +6,7 @@ from html import escape
 
 from chat_links import APPS
 from map_boxes import CHAT, SHAPES
-from map_text import line_count
+from map_text import clean, line_count
 
 INDENT = 20  # The bubble and the gap after it.
 TITLE_ROWS = 2
@@ -26,6 +26,11 @@ def paste_title(plane: dict) -> str:
     return chat["title"] if chat and not chat["archived"] else ""
 
 
+def named_by(plane: dict, title: str) -> bool:
+    """Whether the branch's name on the map is already this chat title, so saying it again adds nothing."""
+    return plane.get("name") in (clean(title), clean(f"{title} ({plane.get('branch')})"))
+
+
 def words(plane: dict) -> tuple[str, str]:
     """The chat's name, or what stands in for it, and the small print after it."""
     chat = primary(plane)
@@ -34,6 +39,8 @@ def words(plane: dict) -> tuple[str, str]:
     others = len(plane["chats"]) - 1
     where = ["in this folder"] if chat.get("found") else []
     extras = [*where, *(["archived"] if chat["archived"] else []), *([f"{others} more chat{'s' if others > 1 else ''}"] if others else [])]
+    if chat["title"] and named_by(plane, chat["title"]):
+        return "", " · ".join([f"{APPS[chat['app']]} chat", *extras])
     if chat["title"]:
         return chat["title"], " · ".join(extras)
     return "", "\n".join(["Chat name not found", *([" · ".join(extras)] if extras else [])])

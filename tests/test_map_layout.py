@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/traffic-control/scripts"))
 import dashboard  # noqa: E402
+import map_chats  # noqa: E402
 import map_diagram  # noqa: E402
 import map_steps  # noqa: E402
 import map_text  # noqa: E402
@@ -199,6 +200,60 @@ class MeasureTests(unittest.TestCase):
         bottom = 23 + 10 + map_diagram.box_height(box.text, box.kind, 345) * map_diagram.SCALE
         gap = (centres[1] - centres[0]) * map_diagram.SCALE - bottom - 23
         self.assertTrue(39 <= gap <= 55, gap)
+
+
+def chat(title: str, archived: bool = False, **extra) -> dict:
+    return {"app": "claude", "title": title, "archived": archived, **extra}
+
+
+class NameTests(unittest.TestCase):
+    AUTO = "claude/objective-yalow-f03fd7"
+
+    def test_made_up_branch_shows_its_chat_title(self) -> None:
+        choices = dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x", "chats": [chat("Fix the login page")]}, "")
+        self.assertEqual(choices, ["Fix the login page", f"Fix the login page ({self.AUTO})"])
+
+    def test_made_up_branch_with_no_chat_keeps_the_branch(self) -> None:
+        self.assertEqual(dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x", "chats": []}, ""), [self.AUTO])
+        self.assertEqual(dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x"}, ""), [self.AUTO])
+
+    def test_made_up_branch_with_untitled_chat_keeps_the_branch(self) -> None:
+        self.assertEqual(dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x", "chats": [chat("")]}, ""), [self.AUTO])
+
+    def test_chat_title_comes_from_the_chat_the_map_shows(self) -> None:
+        chats = [chat("Old idea", archived=True), chat("Current work"), chat("Found nearby", found=True)]
+        self.assertEqual(dashboard.name_choices({"branch": self.AUTO, "folder": "/w/x", "chats": chats}, "")[0], "Current work")
+
+    def test_task_title_still_wins(self) -> None:
+        plane = {"branch": self.AUTO, "folder": "/w/x", "chats": [chat("Chat name")]}
+        self.assertEqual(dashboard.name_choices(plane, "Task name")[0], "Task name")
+
+    def test_branch_someone_named_is_kept(self) -> None:
+        for branch in ("feature/login", "claude/fix-login-page", "claude/branch-overlap-prevention-95f1f4", "main-abc123"):
+            with self.subTest(branch=branch):
+                plane = {"branch": branch, "folder": "/w/x", "chats": [chat("Chat name")]}
+                self.assertEqual(dashboard.name_choices(plane, ""), [branch])
+
+    def test_two_chats_with_one_title_fall_back_to_their_branches(self) -> None:
+        planes = [{"branch": f"claude/quiet-{who}-a1b2c3", "folder": f"/w/{who}", "chats": [chat("Tidy up")]} for who in ("curie", "bohr")]
+        names = dashboard.unique_names([dashboard.name_choices(p, "") for p in planes])
+        self.assertEqual(names, ["Tidy up (claude/quiet-curie-a1b2c3)", "Tidy up (claude/quiet-bohr-a1b2c3)"])
+
+    def test_chat_line_does_not_repeat_the_name(self) -> None:
+        for name in ("Fix the login page", f"Fix the login page ({self.AUTO})"):
+            with self.subTest(name=name):
+                row = {"name": name, "branch": self.AUTO, "chats": [chat("Fix the login page")]}
+                self.assertEqual(map_chats.words(row), ("", "Claude chat"))
+                self.assertNotIn("Fix the login page<", map_chats.chat_line(row))
+                self.assertIn('title="Fix the login page (Claude)"', map_chats.chat_line(row))
+
+    def test_chat_line_keeps_its_small_print_under_a_chat_name(self) -> None:
+        row = {"name": "Tidy up", "branch": self.AUTO, "chats": [chat("Old", archived=True), chat("Tidy up", found=True)]}
+        self.assertEqual(map_chats.words(row), ("", "Claude chat · in this folder · 1 more chat"))
+
+    def test_chat_line_keeps_a_title_that_differs_from_the_name(self) -> None:
+        row = {"name": "Task name", "branch": "feature/x", "chats": [chat("Chat name")]}
+        self.assertEqual(map_chats.words(row), ("Chat name", ""))
 
 
 class CopyTests(unittest.TestCase):
