@@ -161,6 +161,8 @@ def collect(
             "is_main": branch == target,
             "uploaded": uploaded(root, head, target, heads or {}, branch) if branch and branch != target else None,
             "summary": " ".join(summary.split()), "safe": safe,
+            # GitHub's main holds its newest commit, so every commit of its own is there.
+            "in_main": on_github and worked and branch != target,
         })
     flying = [p for p in planes if not p["is_main"]]
     choices = [name_choices(p, by_branch.get(p["branch"], {}).get("title") or "") for p in flying]

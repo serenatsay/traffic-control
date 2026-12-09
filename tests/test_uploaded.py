@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hermetic  # noqa: F401  (must come first)
 import argparse
+import html
 import os
 import re
 import subprocess
@@ -385,3 +386,45 @@ class DrawTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InMainTests(RepoCase):
+    """A branch whose newest commit GitHub's main already holds says so on the map."""
+
+    def in_main(self) -> bool:
+        (plane,) = self.collect()["planes"]
+        return plane["in_main"]
+
+    def test_merged_branch_is_in_main(self) -> None:
+        self.commit("a")
+        self.assertFalse(self.in_main())  # Not on GitHub yet.
+        self.git("push", "-q", "origin", "task:main")
+        self.git("fetch", "-q", "origin", at=self.repo)
+        self.assertTrue(self.in_main())
+        self.commit("b")
+        self.assertFalse(self.in_main())  # A new commit main does not have.
+
+    def test_new_branch_without_commits_is_not_called_in_main(self) -> None:
+        self.assertFalse(self.in_main())
+
+
+class InMainNoteTests(unittest.TestCase):
+    def test_note_names_the_target(self) -> None:
+        for name in ("main", "trunk"):
+            self.assertEqual(dashboard.upload_note({"in_main": True}, name), f"All its commits are in {name} on GitHub")
+
+    def test_in_main_wins_over_upload_counts(self) -> None:
+        note = dashboard.upload_note({"in_main": True, "uploaded": (1, 1)}, "main")
+        self.assertEqual(note, "All its commits are in main on GitHub")
+
+    def test_long_target_stays_inside_the_box_and_is_escaped(self) -> None:
+        for name in ("production-main", "W" * 14, "<b>&release-candidate"):
+            note = dashboard.upload_note({"in_main": True}, name)
+            self.assertLessEqual(dashboard.width(html.unescape(note), 13), 290)
+            self.assertNotIn("<b>", note)
+
+    def test_map_shows_a_tick_not_a_cloud(self) -> None:
+        svg = draw(in_main=True, uploaded=(1, 1))
+        self.assertIn("<small><span>✔️</span><span>All its commits are in main on GitHub</span></small>", svg)
+        self.assertNotIn("☁", svg)
+        self.assertIn("☁️", draw(uploaded=(1, 1)))

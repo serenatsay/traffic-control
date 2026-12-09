@@ -56,6 +56,10 @@ def status(plane: dict, target: str = "main", owner: str = "") -> tuple[str, str
 
 def upload_note(plane: dict, target: str) -> str:
     """How much of a task GitHub has (already escaped), or nothing."""
+    if plane.get("in_main"):
+        before, after = "All its commits are in ", " on GitHub"
+        room = 290 - width(before + after, 13)  # The box is 290 wide after the icon.
+        return escape(before + fit(clean(target), 13, room) + after)
     done, total = plane.get("uploaded") or (0, 0)
     if not done:
         return ""
@@ -261,7 +265,8 @@ def row_words(plane: dict, steps: list[Step], target: str, number: int, spot: tu
     colour, icon, sentence = status(plane, target, message_owner(steps, plane))
     turn = f'<span class="vh">Number {number} in the order: </span>' if number else ""
     note = upload_note(plane, target)
-    small = f"<small><span>\u2601\ufe0f</span><span>{note}</span></small>" if note else ""
+    mark = "\u2714\ufe0f" if plane.get("in_main") else "\u2601\ufe0f"
+    small = f"<small><span>{mark}</span><span>{note}</span></small>" if note else ""
     box = map_box(steps, plane)
     hint = f"{name}: {clean(plane['folder'])}"
     return (
