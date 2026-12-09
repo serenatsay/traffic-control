@@ -18,32 +18,32 @@ A git worktree is an extra copy of your repo in its own folder, on its own branc
 
 In Claude Code, say:
 
-> `/traffic-control start "Grammar quiz"`
+> `/tc start "Onboarding flow"`
 
 In Codex, say:
 
-> `$traffic-control start "Grammar quiz"`
+> `$tc start "Onboarding flow"`
 
 
 The skill tells you which folder to open for the coding conversation and suggests the same name for the chat. Ask it to **resume** a feature when opening another conversation about it. It reuses the same folder for sequential work. Ask it to **start a parallel attempt** only when two agents will edit at the same time or try different solutions.
 
 To see that task in your browser, say:
 
-> `$traffic-control preview "Grammar quiz"`
+> `$tc preview "Onboarding flow"`
 
-Traffic Control sets up that task's folder, starts its dev server, and gives you a link such as `http://127.0.0.1:5173/`. A second task gets a different link. You can ask for `preview "Grammar quiz" --status` to find the link again or `preview "Grammar quiz" --stop` when you are done. In Claude Code, use `/traffic-control` instead of `$traffic-control`. Previews start only when you ask for them.
+Traffic Control sets up that task's folder, starts its dev server, and gives you a link such as `http://127.0.0.1:5173/`. A second task gets a different link. You can ask for `preview "Onboarding flow" --status` to find the link again or `preview "Onboarding flow" --stop` when you are done. In Claude Code, use `/tc` instead of `$tc`. Previews start only when you ask for them.
 
 When you are happy with a feature, say:
 
-> `$traffic-control merge "Grammar quiz"`
+> `$tc merge "Onboarding flow"`
 
-It reviews the changes, runs the project's checks, and checks for merge problems before merging locally. Merging brings the committed changes into your main branch and leaves the task folder in place. To keep working on the same task, continue in that folder or say `$traffic-control resume "Grammar quiz"` in a new conversation. When you have more changes ready, merge the task again. If your project uses GitHub pull requests, it follows that process instead.
+It reviews the changes, runs the project's checks, and checks for merge problems before merging locally. Merging brings the committed changes into your main branch and leaves the task folder in place. To keep working on the same task, continue in that folder or say `$tc resume "Onboarding flow"` in a new conversation. When you have more changes ready, merge the task again. If your project uses GitHub pull requests, it follows that process instead.
 
 When you have finished branches lying around, say:
 
-> `$traffic-control clean`
+> `$tc clean`
 
-It lists the finished branches and their folders, says which ones it is keeping and why, and deletes them only after you say yes to that list. Branches on GitHub, your main branch and your chats are not touched. To choose some, name them: `clean "Grammar quiz"`.
+It lists the finished branches and their folders, says which ones it is keeping and why, and deletes them only after you say yes to that list. Branches on GitHub, your main branch and your chats are not touched. To choose some, name them: `clean "Onboarding flow"`.
 
 Some branches are listed separately, under "Already in main as separate copies (check first, then delete)". Their changes reached main another way, for example through a squash merge, so main has the same files but not their commits. These are never deleted unless you name them, and it is worth asking the branch's chat first to confirm nothing is left to add. The list shows a command that brings each one back if you change your mind.
 
@@ -57,19 +57,19 @@ If a task's folder was built on another branch that isn't in main yet, or your m
 
 Open a new chat in your main project folder to "integrate" all your worktrees. This chat's job is to coordinate and bring finished tasks into main. Ask it to take the role (it runs `integrate --claim`); from then on it is the only chat that merges, updates main on GitHub and releases.
 
-1. Say `/traffic-control map` (`$traffic-control map` in Codex). It shows every task, a recommended merge order, and any shared files.
-2. Merge the first task in that order: `/traffic-control merge "Grammar quiz"`. It reviews the changes, runs your project's checks, and looks for merge problems before merging locally.
+1. Say `/tc map` (`$tc map` in Codex). It shows every task, a recommended merge order, and any shared files.
+2. Merge the first task in that order: `/tc merge "Onboarding flow"`. It reviews the changes, runs your project's checks, and looks for merge problems before merging locally.
 3. Go to the next task and repeat. The map updates as main changes, so you can see which tasks now overlap with what you just merged.
 
-Your other chats just work and commit on their own branch. When one finishes, it says which files it changed and which other tasks change the same files, so the integration chat knows what to watch for. Merging leaves each task's folder and branch in place, so you can keep working on a task and merge it again later. When you're done, say `/traffic-control clean` to remove the finished branches and folders.
+Your other chats just work and commit on their own branch. When one finishes, it says which files it changed and which other tasks change the same files, so the integration chat knows what to watch for. Merging leaves each task's folder and branch in place, so you can keep working on a task and merge it again later. When you're done, say `/tc clean` to remove the finished branches and folders.
 
 ## Dashboard
 
-Say `/traffic-control map` (`$traffic-control map` in Codex) to open a one-page branch map of this project: your next step, a numbered merge order, worktrees, new and missing commits, shared files, branches that were built on top of other unfinished branches, how much of each task is uploaded to GitHub, and the git tree. It checks for changes every 10 seconds for up to 8 hours; say `map stop` to end it sooner.
+Say `/tc map` (`$tc map` in Codex) to open a one-page branch map of this project: your next step, a numbered merge order, worktrees, new and missing commits, shared files, branches that were built on top of other unfinished branches, how much of each task is uploaded to GitHub, and the git tree. It checks for changes every 10 seconds for up to 8 hours; say `map stop` to end it sooner.
 
 Each task shows one message to paste when there is something you can do now. If uncommitted work matches main, another branch or another folder, the map says so and asks for a comparison before anything is committed. It also says when a task's commits are already in main as separate copies. "Nothing left to add to main" means merging the branch would change no files; it does not mean the branch is safe to delete, because some of its commits may exist only on your Mac.
 
-The map also shows which chat belongs to each branch, so you know where to paste. Chats link themselves when they use Traffic Control inside a task's folder. For any other branch, say `/traffic-control link "Grammar quiz"` (or the branch name) in the chat that is working on it. A Codex chat that works in exactly a task's folder shows up without linking, marked "in this folder". Chats in your main project folder never do, because many share it, and Claude chats still need to link. Nothing is guessed: otherwise the map says "Chat not linked". Traffic Control looks up only each chat's folder (Codex only), name and whether it is archived, in the Codex and Claude apps' own files on your Mac. It never changes those files.
+The map also shows which chat belongs to each branch, so you know where to paste. Chats link themselves when they use Traffic Control inside a task's folder. For any other branch, say `/tc link "Onboarding flow"` (or the branch name) in the chat that is working on it. A Codex chat that works in exactly a task's folder shows up without linking, marked "in this folder". Chats in your main project folder never do, because many share it, and Claude chats still need to link. Nothing is guessed: otherwise the map says "Chat not linked". Traffic Control looks up only each chat's folder (Codex only), name and whether it is archived, in the Codex and Claude apps' own files on your Mac. It never changes those files.
 
 If the project is on GitHub and you are signed in to the GitHub CLI, each branch with a pull request shows its number and state, such as **PR #4 open**, linked to GitHub. It checks about once a minute and only reads.
 
@@ -77,25 +77,35 @@ If the project deploys to Cloudflare Pages through a GitHub Actions workflow, an
 
 ## Install
 
-With a recent GitHub CLI that supports `gh skill install`:
+**Install with your agent (easiest).** Paste this into Claude Code or Codex:
+
+> Install the Traffic Control skill from https://github.com/serenatsay/traffic-control for me. Copy both `skills/traffic-control` and `skills/tc` into my personal skills folder for this agent, then confirm they are installed and tell me how to start.
+
+Your agent needs to be able to run commands and reach GitHub. If it can't, use one of the options below.
+
+`tc` is a small shortcut skill so you can type `/tc` (or `$tc` in Codex) instead of `/traffic-control`. Both names work.
+
+**With the GitHub CLI.** With a recent GitHub CLI that supports `gh skill install`:
 
 ```sh
 gh skill install serenatsay/traffic-control traffic-control --agent codex --scope user
+gh skill install serenatsay/traffic-control tc --agent codex --scope user
 gh skill install serenatsay/traffic-control traffic-control --agent claude-code --scope user
+gh skill install serenatsay/traffic-control tc --agent claude-code --scope user
 ```
 
-For a manual install, download or clone this repository, then copy the entire `skills/traffic-control` folder to:
+**Manually.** Download or clone this repository, then copy the entire `skills/traffic-control` folder and the `skills/tc` folder to:
 
 | Agent | Personal skills folder |
 | --- | --- |
-| Codex | `~/.agents/skills/traffic-control` |
-| Claude Code | `~/.claude/skills/traffic-control` |
+| Codex | `~/.agents/skills/traffic-control` and `~/.agents/skills/tc` |
+| Claude Code | `~/.claude/skills/traffic-control` and `~/.claude/skills/tc` |
 
 The skill needs Git 2.38 or newer and Python 3.10 or newer. Git 2.38 added the conflict preview used before a local merge. No Python packages are required.
 
 ## What happens behind the scenes
 
-- `start` uses the project's current linked worktree when there is one. Otherwise it creates a branch such as `traffic/grammar-quiz` and a sibling folder such as `perrito-traffic-control/grammar-quiz`. It fetches `origin` when available and starts from the default branch, using your local copy if it has unpushed commits. If the local and `origin` copies have diverged, it stops and asks you to choose.
+- `start` uses the project's current linked worktree when there is one. Otherwise it creates a branch such as `traffic/onboarding-flow` and a sibling folder such as `perrito-traffic-control/onboarding-flow`. It fetches `origin` when available and starts from the default branch, using your local copy if it has unpushed commits. If the local and `origin` copies have diverged, it stops and asks you to choose.
 - Repeating `start` with the same feature name returns its existing folder, even after a merge. An explicit parallel attempt gets another branch and folder.
 - A small task list lives in the repository's Git metadata. It is shared by the repository's local worktrees and is not added to your source files.
 - `link`, and `start`, `resume` and `handoff` when run from the task's folder, save the chat's ID next to the task list. A branch can have several chats; the newest link that is not archived is the one the map names.
@@ -111,15 +121,15 @@ The skill needs Git 2.38 or newer and Python 3.10 or newer. Git 2.38 added the c
 The helper can also be used directly from a terminal:
 
 ```sh
-python3 skills/traffic-control/scripts/traffic_control.py start "Grammar quiz"
+python3 skills/traffic-control/scripts/traffic_control.py start "Onboarding flow"
 python3 skills/traffic-control/scripts/traffic_control.py status
-python3 skills/traffic-control/scripts/traffic_control.py resume "Grammar quiz"
-python3 skills/traffic-control/scripts/traffic_control.py link "Grammar quiz"   # only from inside a chat
-python3 skills/traffic-control/scripts/traffic_control.py preview "Grammar quiz"
-python3 skills/traffic-control/scripts/traffic_control.py preview "Grammar quiz" --stop
-python3 skills/traffic-control/scripts/traffic_control.py report "Grammar quiz"   # files changed and shared with other tasks
+python3 skills/traffic-control/scripts/traffic_control.py resume "Onboarding flow"
+python3 skills/traffic-control/scripts/traffic_control.py link "Onboarding flow"   # only from inside a chat
+python3 skills/traffic-control/scripts/traffic_control.py preview "Onboarding flow"
+python3 skills/traffic-control/scripts/traffic_control.py preview "Onboarding flow" --stop
+python3 skills/traffic-control/scripts/traffic_control.py report "Onboarding flow"   # files changed and shared with other tasks
 python3 skills/traffic-control/scripts/traffic_control.py integrate              # which chat merges and releases
-python3 skills/traffic-control/scripts/traffic_control.py merge "Grammar quiz"
+python3 skills/traffic-control/scripts/traffic_control.py merge "Onboarding flow"
 python3 skills/traffic-control/scripts/traffic_control.py clean   # lists only
 ```
 
