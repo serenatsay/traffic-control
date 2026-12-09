@@ -6,7 +6,7 @@ Traffic Control keeps parallel Codex and Claude Code tasks in separate folders (
 
 I found myself opening multiple coding chats in Claude Code and Codex for the same project... sometimes with overlapping code (bad practice, I know). Once several were going, it was hard to remember where each set of changes lived and how to bring them back together. Traffic Control generates a "dashboard" (maybe a better way to describe it is a "map"?) that shows you all the worktrees and helps you keep your git history clean.
 
-Example dashboard:
+**Example dashboard:**
 
 <img width="882" height="620" alt="image" src="https://github.com/user-attachments/assets/2262d30b-8961-4157-a537-789ab5e27940" />
 
