@@ -1,4 +1,4 @@
-# Traffic Control
+# Traffic Control (/tc)
 
 Traffic Control keeps parallel Codex and Claude Code tasks in separate folders (git worktrees) and helps you bring finished work together.
 
