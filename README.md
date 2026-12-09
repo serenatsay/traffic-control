@@ -6,6 +6,12 @@ Traffic Control keeps parallel Codex and Claude Code tasks in separate folders a
 
 I found myself opening multiple coding chats in Claude Code and Codex for the same project... sometimes with overlapping code (bad practice, I know). Once several were going, it was hard to remember where each set of changes lived and how to bring them back together. Traffic Control gives each task a name and its own place to work, then helps you merge it when ready.
 
+<img width="882" height="620" alt="image" src="https://github.com/user-attachments/assets/2262d30b-8961-4157-a537-789ab5e27940" />
+
+## For vibecoders like moi, what's a worktree?
+
+A git worktree is an extra copy of your repo in its own folder, on its own branch, so two chats can work at the same time without overwriting each other's files.
+
 ## Use it
 
 In Claude Code, say:
@@ -44,6 +50,16 @@ When several chats work at once, only one of them brings work together: you ask 
 Traffic Control does not require a coordinator chat or a dashboard. It does not use or show the contents of other conversations. Use a handoff note when moving work from one conversation to another.
 
 If a task's folder was built on another branch that isn't in main yet, or your main project folder is sitting on a feature branch, `start` and `resume` say so. That is the usual way work from one chat leaks into the next.
+
+## How to bring finished work together
+
+Open a new chat in your main project folder to "integrate" all your worktrees. This chat's job is to coordinate and bring finished tasks into main. Ask it to take the role (it runs `integrate --claim`); from then on it is the only chat that merges, updates main on GitHub and releases.
+
+1. Say `/traffic-control map` (`$traffic-control map` in Codex). It shows every task, a recommended merge order, and any shared files.
+2. Merge the first task in that order: `/traffic-control merge "Grammar quiz"`. It reviews the changes, runs your project's checks, and looks for merge problems before merging locally.
+3. Go to the next task and repeat. The map updates as main changes, so you can see which tasks now overlap with what you just merged.
+
+Your other chats just work and commit on their own branch. When one finishes, it says which files it changed and which other tasks change the same files, so the integration chat knows what to watch for. Merging leaves each task's folder and branch in place, so you can keep working on a task and merge it again later. When you're done, say `/traffic-control clean` to remove the finished branches and folders.
 
 ## Dashboard
 
